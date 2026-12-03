@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -135,6 +136,17 @@ func TestProjectionBudgets(t *testing.T) {
 	}
 }
 
+func TestProjectionMarshalJSONRejectsOversizedEscapedOutput(t *testing.T) {
+	input := `{"items":[{"name":"` + strings.Repeat("<", MaxQueryTextBytes-16) + `","column":"id"}]}`
+	var projection Projection
+	if err := json.Unmarshal([]byte(input), &projection); err != nil {
+		t.Fatalf("input should fit the decode budgets: %v", err)
+	}
+	if _, err := json.Marshal(projection); !errors.Is(err, errProjectionJSONTooLarge) {
+		t.Fatalf("expected the encoded byte-limit error, got %v", err)
+	}
+}
+
 func TestQueryBudgetBoundariesPreserveBindings(t *testing.T) {
 	catalysts := make([]Catalyst, 1023)
 	for i := range catalysts {
@@ -199,8 +211,11 @@ func FuzzProjectionJSON(f *testing.F) {
 			return
 		}
 		wire, err := json.Marshal(p)
+		if errors.Is(err, errProjectionJSONTooLarge) {
+			return
+		}
 		if err != nil {
-			return // Escaped output may exceed the JSON byte budget.
+			t.Fatalf("marshal decoded projection: %v", err)
 		}
 		var decoded Projection
 		if err := json.Unmarshal(wire, &decoded); err != nil {

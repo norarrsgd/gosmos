@@ -66,7 +66,6 @@ Dictionary<string, object?> secondVector = Cat("embedding", "VectorDistance", ne
 secondVector["id"] = "vector00000002";
 cases.Add(("multiple-vector-rrf", Input([Cluster(firstVector, secondVector)], new { names = new[] { "id" }, top = 5 })));
 foreach (string value in new[] { "x]", "x\"", "x; DROP", "x--", "x/*", "x\u0000", new string('x', 256) }) Predicate("reject-identifier-" + cases.Count, "Eq", 1);
-// Replace each rejection's column while retaining its value as data.
 string[] malicious = ["x]", "x\"", "x; DROP", "x--", "x/*", "x\u0000", new string('x', 256)];
 for (int i = 0; i < malicious.Length; i++) cases[cases.Count - malicious.Length + i] = ("reject-identifier-" + i, Input([Cluster(Cat(malicious[i], value: 1))]));
 Predicate("reject-null-equality", "Eq", null);

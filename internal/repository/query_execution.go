@@ -9,16 +9,11 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
-	execution "github.com/norarrsgd/gosmos/internal/exec"
+	"github.com/norarrsgd/gosmos/execution"
 	"github.com/norarrsgd/gosmos/query"
 	"github.com/norarrsgd/gosmos/tuner"
 )
-
-type queryContainer interface {
-	NewQueryItemsPager(string, azcosmos.PartitionKey, *azcosmos.QueryOptions) *runtime.Pager[azcosmos.QueryItemsResponse]
-}
 
 func executeQuery[R any, T Entity](ctx context.Context, o *Orbit[T], page *query.Page, single bool) (result []R, metadata Gravity, resultErr error) {
 	var g Gravity
@@ -54,31 +49,64 @@ func executeQuery[R any, T Entity](ctx context.Context, o *Orbit[T], page *query
 	if e != nil {
 		return fail(e)
 	}
-	key := azcosmos.NewPartitionKey()
-	partitioned := false
-	if len(o.pk) > 0 {
-		key, e = o.g.metadata.explicitKey(o.pk)
-		if e != nil {
+	req := execution.Request{Statement: s, Scope: execution.Container, Mode: execution.List, PageSizeHint: int(h.MaxItemCount), ContinuationKB: int(h.ResponseContinuationTokenLimitInKB)}
+	req.MaxConcurrentRequests, req.MaxBufferedItems, req.OptimisticDirectExecution = h.MaxConcurrency, h.MaxBufferedItemCount, h.EnableOptimisticDirectExecution
+	if level != nil {
+		req.Consistency = string(*level)
+	}
+	if o.explicitKey || len(o.pk) > 0 {
+		if _, e = o.g.metadata.explicitKey(o.pk); e != nil {
 			return fail(e)
 		}
-		partitioned = true
+		req.Scope, req.Key = execution.Partition, o.pk
 	}
-	if e = execution.Guard(s.Shape, partitioned, o.g.options.crossPartition); e != nil {
-		return fail(errors.Join(ErrUnsupportedCrossPartition, e))
+	external := o.executorScope != ""
+	if external {
+		req.Scope, req.Key = o.executorScope, append([]string(nil), o.prefix...)
+	} else if o.across {
+		req.Scope = execution.Partitions
 	}
-	opts := &azcosmos.QueryOptions{ConsistencyLevel: level, PageSizeHint: h.MaxItemCount, ResponseContinuationTokenLimitInKB: h.ResponseContinuationTokenLimitInKB}
+	if req.Scope != execution.Partition && !o.g.options.crossPartition {
+		return fail(fmt.Errorf("%w: cross-partition execution disabled", ErrUnsupportedCrossPartition))
+	}
 	if page != nil {
-		opts.PageSizeHint = int32(page.Size)
-		if page.ContinuationToken != "" {
-			token := page.ContinuationToken
-			opts.ContinuationToken = &token
-		}
+		req.Mode, req.PageSizeHint, req.ContinuationToken = execution.Page, page.Size, page.ContinuationToken
 	}
 	if single {
-		opts.PageSizeHint = 1
+		req.Mode, req.PageSizeHint = execution.Get, 1
 	}
-	for _, p := range s.Params {
-		opts.QueryParameters = append(opts.QueryParameters, azcosmos.QueryParameter{Name: p.Name, Value: p.Value})
+	var backend execution.Executor
+	var scatter *scatterExecutor
+	if external {
+		if o.g.options.queryExecutor == nil || h.Strategy != Auto {
+			return fail(fmt.Errorf("%w: explicit scope requires a configured query executor and automatic strategy", ErrUnsupportedCrossPartition))
+		}
+		if level == nil || *level == azcosmos.ConsistencyLevelSession {
+			return fail(fmt.Errorf("%w: an alternate executor requires explicit non-Session consistency", ErrUnsupportedCrossPartition))
+		}
+		backend = o.g.options.queryExecutor
+		if e = backend.Validate(req); e != nil {
+			return fail(errors.Join(ErrUnsupportedCrossPartition, e))
+		}
+	} else if o.across {
+		if o.g.options.scatter == nil || h.Strategy != Auto {
+			return fail(fmt.Errorf("%w: scatter-gather requires repository opt-in and automatic strategy", ErrUnsupportedCrossPartition))
+		}
+		if req.Mode == execution.Get && h.MaxItemCount > 1 {
+			return fail(fmt.Errorf("%w: scatter-gather Get requires a page-size hint of at most one", ErrUnsupportedCrossPartition))
+		}
+		req.Keys = o.scatterKeys()
+		scatter = &scatterExecutor{options: *o.g.options.scatter}
+		if err := scatter.Validate(req); err != nil {
+			return fail(err)
+		}
+		plan, err := o.planScatter(&req)
+		if err != nil {
+			return fail(err)
+		}
+		scatter.plan = plan
+	} else if e = (gatewayExecutor{}).Validate(req); e != nil {
+		return fail(errors.Join(ErrUnsupportedCrossPartition, e))
 	}
 	if o.g.options.recordQueries {
 		g.Query = &QueryInfo{Text: s.Text}
@@ -86,7 +114,7 @@ func executeQuery[R any, T Entity](ctx context.Context, o *Orbit[T], page *query
 			g.Query.Params = append(g.Query.Params, QueryParameter{Name: p.Name, Value: p.Value})
 		}
 	}
-	if single && level == nil && o.g.options.cache != nil {
+	if single && scatter == nil && !external && level == nil && o.g.options.cache != nil {
 		normalized, _ := query.Normalize(s.Text)
 		wire, marshalErr := json.Marshal([]any{"query", normalized, s.Params, o.pk, reflect.TypeFor[R]().PkgPath(), reflect.TypeFor[R]().String()})
 		if marshalErr == nil {
@@ -110,34 +138,76 @@ func executeQuery[R any, T Entity](ctx context.Context, o *Orbit[T], page *query
 	}
 	if o.g.options.statistics != nil {
 		started := time.Now()
-		defer func() {
-			normalized, _ := query.Normalize(s.Text)
-			strategy := "Gateway"
-			if len(o.pk) > 0 {
-				strategy = "SinglePartition"
+		strategy := "Gateway"
+		switch {
+		case scatter != nil:
+			strategy = "ScatterGather"
+		case external:
+			strategy = "External"
+		case len(o.pk) > 0:
+			strategy = "SinglePartition"
+		}
+		automaticallyTuned := false
+		if scatter == nil && !external && req.Mode == execution.List && h == (Hints{}) && o.g.options.tuningMaxPageSize > 0 {
+			tuningCtx, cancel := context.WithTimeout(ctx, time.Second)
+			store := successfulQuerySamples{Storage: o.g.options.statistics, strategy: strategy}
+			recommendation, err := tuner.Recommend(tuningCtx, store, queryStatisticsHash(s.Text, false), started)
+			cancel()
+			g.StatisticsError = err
+			if recommendation.Hints.PageSize > 0 {
+				req.PageSizeHint = min(recommendation.Hints.PageSize, o.g.options.tuningMaxPageSize)
+				automaticallyTuned = true
 			}
+		}
+		defer func() {
 			statsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
-			metadata.StatisticsError = o.g.options.statistics.Record(statsCtx, tuner.Sample{Hash: fmt.Sprintf("%x", sha256.Sum256([]byte(normalized))), RU: metadata.RU, Success: resultErr == nil, Timestamp: started, Strategy: strategy, Hints: tuner.Hints{PageSize: int(opts.PageSizeHint)}, Duration: time.Since(started), Count: len(result)})
+			err := o.g.options.statistics.Record(statsCtx, tuner.Sample{Hash: queryStatisticsHash(s.Text, automaticallyTuned), RU: metadata.RU, Success: resultErr == nil, Timestamp: started, Strategy: strategy, Hints: tuner.Hints{PageSize: req.PageSizeHint}, Duration: time.Since(started), Count: len(result)})
+			if err != nil {
+				if metadata.StatisticsError == nil {
+					metadata.StatisticsError = err
+				} else {
+					metadata.StatisticsError = errors.Join(metadata.StatisticsError, err)
+				}
+			}
 		}()
 	}
-	c, ok := o.g.container.(queryContainer)
-	if !ok {
-		return fail(validation("container does not support queries"))
+	if backend == nil {
+		c, ok := o.g.container.(queryContainer)
+		if !ok {
+			return fail(validation("container does not support queries"))
+		}
+		backend = gatewayExecutor{c}
 	}
-	pager := c.NewQueryItemsPager(s.Text, key, opts)
+	if scatter != nil {
+		scatter.gateway = backend
+		backend = scatter
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, scatter.options.Timeout)
+		defer cancel()
+	}
+	pager, err := backend.Open(ctx, req)
+	if err != nil {
+		return fail(err)
+	}
+	defer pager.Close()
 	rows := []R{}
 	for pager.More() {
 		response, err := pager.NextPage(ctx)
-		g.RU += float64(response.RequestCharge)
+		g.RU += response.RU
 		if err != nil {
 			return fail(err)
 		}
-		g.ContinuationToken = ""
-		if response.ContinuationToken != nil {
-			g.ContinuationToken = *response.ContinuationToken
+		g.ContinuationToken = response.ContinuationToken
+		if page != nil && external && g.ContinuationToken == "" && pager.More() {
+			return fail(fmt.Errorf("%w: backend returned a non-resumable page", ErrUnsupportedCrossPartition))
 		}
 		for _, item := range response.Items {
+			if scatter != nil {
+				if err := ctx.Err(); err != nil {
+					return fail(err)
+				}
+			}
 			var value R
 			if err = json.Unmarshal(item, &value); err != nil {
 				return fail(err)

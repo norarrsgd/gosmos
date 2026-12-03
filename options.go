@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"github.com/norarrsgd/gosmos/execution"
 	"github.com/norarrsgd/gosmos/internal/repository"
 	"github.com/norarrsgd/gosmos/tuner"
 )
@@ -40,6 +41,28 @@ func WithConsistency(level azcosmos.ConsistencyLevel) Option {
 func WithRecordQueries(enabled bool) Option { return repository.WithRecordQueries(enabled) }
 
 func WithCrossPartition(enabled bool) Option { return repository.WithCrossPartition(enabled) }
+
+// ScatterGatherOptions controls execution of explicitly supplied logical partitions.
+type ScatterGatherOptions = repository.ScatterGatherOptions
+type ScatterGatherDiagnostics = repository.ScatterGatherDiagnostics
+
+func WithScatterGather(options ScatterGatherOptions) Option {
+	return repository.WithScatterGather(options)
+}
+
+// WithQueryExecutor enables a same-container executor for explicit full-container or prefix queries.
+func WithQueryExecutor(executor execution.Executor) Option {
+	return repository.WithQueryExecutor(executor)
+}
+
+// WithBulkConcurrency sets the maximum number of active bulk partition pipelines.
+func WithBulkConcurrency(workers int) Option { return repository.WithBulkConcurrency(workers) }
+
+// WithAutomaticTuning applies measured page-size hints to eligible v1 List queries.
+// It requires WithTuner and caps applied hints at maxPageSize.
+func WithAutomaticTuning(maxPageSize int) Option {
+	return repository.WithAutomaticTuning(maxPageSize)
+}
 
 // WithPartitionKeyCount declares the complete key width for an untagged PartitionKeyer.
 func WithPartitionKeyCount(count int) Option { return repository.WithPartitionKeyCount(count) }

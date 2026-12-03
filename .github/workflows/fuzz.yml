@@ -11,6 +11,14 @@ jobs:
     strategy:
       matrix:
         target: [FuzzValidateIdentifier, FuzzNormalize, FuzzBuild, FuzzProjectionJSON]
+        package: [./query]
+        include:
+          - target: FuzzScatterScope
+            package: ./internal/repository
+          - target: FuzzScatterNumeric
+            package: ./internal/repository
+          - target: FuzzScatterOrderedMerge
+            package: ./internal/repository
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -18,4 +26,4 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
-      - run: go test ./query -run '^$' -fuzz '${{ matrix.target }}' -fuzztime 60s
+      - run: go test '${{ matrix.package }}' -run '^$' -fuzz '${{ matrix.target }}' -fuzztime 60s

@@ -8,7 +8,7 @@ const (
 	Gateway         Strategy = "Gateway"
 )
 
-// Hints configures execution. Buffer/concurrency/direct hints are compatibility no-ops.
+// Hints configures query execution options.
 type Hints struct {
 	Strategy                             Strategy
 	MaxItemCount                         int32

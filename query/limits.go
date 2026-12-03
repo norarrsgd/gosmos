@@ -53,7 +53,6 @@ func (b *queryBudget) projection(p *Projection, depth int) error {
 	return nil
 }
 
-// validateInputBudget runs before rendering, hashing identities, or expanding terms.
 func validateInputBudget(in Input) error {
 	b := queryBudget{}
 	if err := b.take(len(in.Clusters) + len(in.Groups) + len(in.Sorting)); err != nil {

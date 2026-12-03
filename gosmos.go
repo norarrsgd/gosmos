@@ -44,14 +44,14 @@ const (
 	Gateway         = repository.Gateway
 )
 
-// Hints configures execution. Buffer/concurrency/direct hints are compatibility no-ops.
+// Hints configures query execution options.
 type Hints = repository.Hints
 
 // AtomicBatch executes all operations in a single logical partition transaction.
 type AtomicBatch[T Entity] = repository.AtomicBatch[T]
 
 // BulkBatch accepts at most 10,000 operations or 64 MiB of estimated payload and executes
-// ordered transaction chunks per partition, at most four partitions at once.
+// ordered transaction chunks per partition, by default four partitions at once.
 // Successfully committed chunks remain committed if another chunk fails.
 type BulkBatch[T Entity] = repository.BulkBatch[T]
 
@@ -69,6 +69,7 @@ var (
 	ErrPreconditionFailed        = repository.ErrPreconditionFailed
 	ErrValidation                = repository.ErrValidation
 	ErrUnsupportedCrossPartition = repository.ErrUnsupportedCrossPartition
+	ErrQueryBudget               = repository.ErrQueryBudget
 )
 
 // New validates configuration and creates a repository without network requests.

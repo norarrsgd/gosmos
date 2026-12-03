@@ -44,6 +44,9 @@ func New[T Entity](client *azcosmos.Client, database, container string, options 
 			return nil, wrapError("new", m.name, err)
 		}
 	}
+	if config.tuningMaxPageSize > 0 && config.statistics == nil {
+		return nil, wrapError("new", m.name, validation("automatic query tuning requires WithTuner"))
+	}
 	m, err = m.withPartitionKeyCount(config.partitionKeyCount)
 	if err != nil {
 		return nil, wrapError("new", m.name, err)

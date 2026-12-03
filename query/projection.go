@@ -14,6 +14,15 @@ type projectionItem struct {
 }
 type ProjectionBuilder struct{ items []projectionItem }
 
+// SingleAggregate describes a flat projection of one aggregate on the document.
+func (p Projection) SingleAggregate() (output string, aggregate AggregationOption, ok bool) {
+	if len(p.items) == 1 && p.items[0].aggregate != "" && p.items[0].alias == "c" {
+		item := p.items[0]
+		return item.name, AggregationOption{Column: item.column, Aggregate: item.aggregate}, true
+	}
+	return "", AggregationOption{}, false
+}
+
 func (b *ProjectionBuilder) Field(name, column string, alias ...string) *ProjectionBuilder {
 	b.items = append(b.items, projectionItem{name: name, column: column, alias: operandAlias(alias)})
 	return b

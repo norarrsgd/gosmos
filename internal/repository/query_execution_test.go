@@ -26,6 +26,58 @@ func TestQueryRejectsCrossPartitionBeforeTransport(t *testing.T) {
 	}
 }
 
+func TestExplicitPartitionRequiresComponents(t *testing.T) {
+	f := &pagedFake{pages: make([]azcosmos.QueryItemsResponse, 2)}
+	g := &Galaxy[testQueryEntity]{container: f, metadata: testQueryMetadata(t), options: galaxyOptions{crossPartition: true}}
+	o := g.Query().InPartition()
+	if _, _, err := o.List(t.Context()); !errors.Is(err, ErrValidation) {
+		t.Errorf("explicit empty scope: %v", err)
+	}
+	if _, _, err := o.Paged(t.Context(), query.Page{Size: 1}); !errors.Is(err, ErrValidation) {
+		t.Errorf("explicit empty page scope: %v", err)
+	}
+	if f.pagers != 0 {
+		t.Fatalf("invalid scope opened %d pagers", f.pagers)
+	}
+	if _, _, err := g.Query().List(t.Context()); err != nil || f.pagers != 1 {
+		t.Fatalf("keyless queries still use the gateway: pagers=%d err=%v", f.pagers, err)
+	}
+}
+
+func TestAutomaticTuningAppliesOnlyToEligibleRequests(t *testing.T) {
+	f := &pagedFake{pages: make([]azcosmos.QueryItemsResponse, 3)}
+	storage := tuner.NewMemory()
+	g := &Galaxy[testQueryEntity]{container: f, metadata: testQueryMetadata(t), options: galaxyOptions{statistics: storage}}
+	o := g.Query().InPartition("a")
+	statement, err := o.GenerateQuery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized, _ := query.Normalize(statement.Text)
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(normalized)))
+	for range 10 {
+		err = storage.Record(t.Context(), tuner.Sample{
+			Hash: hash, Timestamp: time.Now(), Strategy: "SinglePartition", RU: 2, Success: true,
+			Hints: tuner.Hints{PageSize: 30, BufferSize: 999, MaxConcurrency: 20},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err = o.List(t.Context()); err != nil || f.opts.PageSizeHint != 0 {
+		t.Fatalf("default tuning changed: options=%+v err=%v", f.opts, err)
+	}
+	if err := WithAutomaticTuning(20)(&g.options); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = o.List(t.Context()); err != nil || f.opts.PageSizeHint != 20 {
+		t.Fatalf("automatic tuning was not capped: options=%+v err=%v", f.opts, err)
+	}
+	if _, _, err = o.WithHints(Hints{MaxItemCount: 7}).List(t.Context()); err != nil || f.opts.PageSizeHint != 7 {
+		t.Fatalf("explicit hint did not win: options=%+v err=%v", f.opts, err)
+	}
+}
+
 func TestQueryBudgetRejectsBeforeTransport(t *testing.T) {
 	f := &pagedFake{}
 	g := &Galaxy[testQueryEntity]{container: f}

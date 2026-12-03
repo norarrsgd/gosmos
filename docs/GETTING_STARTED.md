@@ -62,7 +62,7 @@ type Order struct {
 
 Embed `Base` by value. Anonymous pointer embeddings are rejected. JSON tags define stored names; query paths and patch paths use those names, not Go field names.
 
-Full-document writes require the serialized entity to contain exactly one top-level string `id` equal to `GetID()`. Gosmos rejects missing, duplicate, non-string, or mismatched IDs before making a request, so do not shadow `Base.ID` with another `json:"id"` field or emit a different ID from custom JSON marshaling.
+Full-document writes require the serialized entity to contain exactly one top-level string `id` equal to `GetID()`. Gosmos rejects missing, duplicate, non-string, or mismatched IDs before making a request, so do not shadow `Base.ID` with another `json:"id"` field or emit a different ID from custom JSON marshaling. Cosmos reads the identity from the JSON body for body-only writes, so [`marshalEntity`](../internal/repository/entity.go) checks that it agrees with the identity Gosmos uses.
 
 ## Supply a client
 
@@ -118,9 +118,9 @@ _ = read.ETag
 _ = stored
 ```
 
-Create returns a prepared copy containing the generated ID and timestamps. Keep that returned value when you need its ID. The original top-level value is not the prepared document. Custom setters and stampers should not mutate shared reference data.
+Create returns a prepared copy containing the generated ID and timestamps. [`entityCopy`](../internal/repository/crud.go) makes the copy addressable so pointer-receiver setters work while the caller's top-level value stays unchanged. Keep the returned value when you need its ID. Custom setters and stampers should avoid mutating shared reference data.
 
-A point read needs both ID and the complete partition key. The returned `ETag` identifies the document version observed by that read.
+A point read needs both ID and the complete partition key. IDs must be valid UTF-8. The standalone path segments `.` and `..` are invalid document IDs. The returned `ETag` identifies the document version observed by that read.
 
 ## Replace with optimistic concurrency
 
@@ -224,7 +224,7 @@ _ = order
 _ = gravity
 ```
 
-Keys support one to three string components. Duplicate levels, gaps, non-string tagged properties, null key values, and incomplete keys are rejected. Empty strings are string values, not missing key components.
+Keys support one to three valid UTF-8 string components. Duplicate levels, gaps, non-string tagged properties, null key values, and incomplete keys are rejected. An empty string is a valid component. Calling `InPartition()` with zero components returns a validation error at execution.
 
 ## Use your own document envelope
 

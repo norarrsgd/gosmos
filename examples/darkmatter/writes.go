@@ -15,7 +15,6 @@ func syntheticProduct(partition, name string) product {
 	return product{Base: gosmos.Base{ID: "gosmos-example-" + rand.Text()}, TenantID: partition, Name: name, Description: "Synthetic example document", Category: "Examples", Price: 1, Quantity: 1}
 }
 
-// Cleanup gets its own bounded context because the demo's request may have timed out.
 func removeCreated(galaxy *gosmos.Galaxy[product], items []product) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

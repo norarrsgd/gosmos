@@ -3,7 +3,9 @@ package repository
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Entity is the minimal document contract. GetID must match the single
@@ -31,10 +33,21 @@ func (b *Base) SetID(id string)           { b.ID = id }
 func (b *Base) StampCreate(now time.Time) { b.AddedOn = now }
 func (b *Base) StampModify(now time.Time) { b.ModifiedOn = &now }
 
-// marshalEntity binds the method-backed identity to the document identity
-// consumed by Cosmos body-only write operations.
+func validateDocumentID(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return validation("document ID is required")
+	}
+	if !utf8.ValidString(id) || id == "." || id == ".." {
+		return validation("invalid document ID")
+	}
+	return nil
+}
+
 func marshalEntity[T Entity](item T) ([]byte, string, error) {
 	id := item.GetID()
+	if err := validateDocumentID(id); err != nil {
+		return nil, "", err
+	}
 	body, err := json.Marshal(item)
 	if err != nil {
 		return nil, "", err

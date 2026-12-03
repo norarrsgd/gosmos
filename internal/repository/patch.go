@@ -63,7 +63,6 @@ func (p *Patch[T]) Build() (azcosmos.PatchOperations, error) {
 }
 
 func patchValue(value any) any {
-	// The SDK omits a nil interface instead of serializing the required null value.
 	if value == nil {
 		return json.RawMessage("null")
 	}
@@ -178,8 +177,11 @@ func (g *Galaxy[T]) Patch(ctx context.Context, id string, pk []string, build fun
 	if err := ctx.Err(); err != nil {
 		return Gravity{}, g.failure("patch", err)
 	}
-	if strings.TrimSpace(id) == "" || build == nil {
-		return Gravity{}, g.failure("patch", validation("document ID and patch callback are required"))
+	if err := validateDocumentID(id); err != nil {
+		return Gravity{}, g.failure("patch", err)
+	}
+	if build == nil {
+		return Gravity{}, g.failure("patch", validation("patch callback is required"))
 	}
 	key, err := g.metadata.explicitKey(pk)
 	if err != nil {

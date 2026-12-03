@@ -12,7 +12,7 @@ Choose `Atomic` for one same-partition transaction, `Bulk` for partition-chunked
 | `Bulk()` | Each chunk within one logical partition | 10,000 operations and 64 MiB estimated payload overall; 100 operations and 2 MiB per chunk | Earlier chunks may remain committed |
 | `Galaxy.Patch` | One document update | 10 patch operations | SDK item error |
 
-Bulk rejects additions beyond either overall limit before execution. It processes at most four partitions concurrently, observes cancellation while grouping and dispatching partitions, and executes chunks for a partition in original operation order. The four-worker limit is not changed by query execution hints.
+Bulk rejects additions beyond either overall limit before execution. It processes four partitions concurrently by default. Set `WithBulkConcurrency(workers)` to a value from 1 to 64 when creating the repository. Bulk observes cancellation while grouping and dispatching, and executes each partition's chunks in original operation order. Bulk and query worker limits are independent.
 
 ## Replace with an ETag
 
@@ -64,7 +64,7 @@ Supported operation builders are `Create`, `Replace`, `Upsert`, `Read`, `Remove`
 
 `Create` can generate IDs and creation timestamps through entity capabilities; `Replace` can stamp modification time. Do not rely on a patch to invoke the entity's stamping hooks.
 
-Oversized or invalid atomic batches fail before a request. Gosmos does not split an atomic batch because that would change its transaction boundary. A service-rolled-back transaction does not turn nominally successful per-operation statuses into committed successes: inspect each operation's `Err` together with the overall error.
+Oversized or invalid atomic batches fail before a request. In [batch preparation](../internal/repository/batch.go), the payload estimate includes operation envelopes and ETags as well as document bodies. Gosmos does not split an atomic batch because that would change its transaction boundary. A service-rolled-back transaction does not turn nominally successful per-operation statuses into committed successes: inspect each operation's `Err` together with the overall error.
 
 ## Handle partial bulk success
 
@@ -147,7 +147,7 @@ if err != nil {
 _ = operations
 ```
 
-A nil value in `Set`, `Add`, or `Replace` is serialized as JSON null. It is different from `Remove`, which deletes the property.
+A nil value in `Set`, `Add`, or `Replace` is serialized as JSON null. [`patchValue`](../internal/repository/patch.go) supplies an explicit JSON null because the SDK omits a nil interface from the operation envelope. `Remove` deletes the property.
 
 ### Validate before execution
 
@@ -173,6 +173,8 @@ A `DecodeError` does not change `Committed`, populate `Err`, or make `Execute` r
 
 ## Cache invalidation
 
-Mutating requests invalidate the repository's cached reads. Batch and patch execution clear cached entries conservatively, including transport failures with uncertain outcomes. A successful chunk followed by a later failure cannot leave the repository assuming that no data changed.
+Mutating requests invalidate the repository's cached reads. [Batch execution](../internal/repository/batch.go) and patch execution clear cached entries after transport failures because a service commit may already have happened. A successful chunk followed by a later failure cannot leave the repository assuming that no data changed.
 
 Changes made by another process or client are still subject to the cache TTL. [Read the cache policy →](CACHING_AND_STATISTICS.md#document-cache)
+
+The live write examples use a separate 15-second context for [`removeCreated`](../examples/darkmatter/writes.go) so synthetic documents can still be removed after the main operation's context expires.

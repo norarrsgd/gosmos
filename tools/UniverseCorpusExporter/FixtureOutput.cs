@@ -25,7 +25,6 @@ internal sealed class FixtureOutput : IDisposable
 
     public void Complete()
     {
-        // Publish only a complete private directory; never open files under the caller's path.
         Directory.Move(staging.FullName, destination);
         published = true;
     }

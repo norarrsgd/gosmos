@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ func TestRoundTrip(t *testing.T) {
 }
 func TestPathWithQueryCharacters(t *testing.T) {
 	for _, name := range []string{"stats?mode=memory.db", "stats?_pragma=query_only(1).db", "stats#fragment.db", "stats%3Fencoded.db", "stats with spaces & unicode-雪.db"} {
+		if runtime.GOOS == "windows" && strings.Contains(name, "?") {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			testLiteralDatabasePath(t, name)
 		})
@@ -61,6 +65,9 @@ func testLiteralDatabasePath(t *testing.T, name string) {
 	}
 }
 func TestSecureParentSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows rejects directory reparse points")
+	}
 	directory := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
 	if e := os.Symlink(directory, alias); e != nil {
@@ -80,7 +87,7 @@ func TestSecureParentSymlink(t *testing.T) {
 }
 func TestRejectsWritableParentBeforeCreatingDatabase(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows uses retained handles instead of Unix directory modes")
+		t.Skip("Windows uses ACLs instead of Unix directory modes")
 	}
 	directory := t.TempDir()
 	if e := os.Chmod(directory, 0777); e != nil {
@@ -98,7 +105,7 @@ func TestRejectsWritableParentBeforeCreatingDatabase(t *testing.T) {
 }
 func TestRejectsReplaceableParentSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows uses retained handles instead of Unix directory modes")
+		t.Skip("Windows uses ACLs instead of Unix directory modes")
 	}
 	directory := t.TempDir()
 	replaceable := t.TempDir()
@@ -120,6 +127,9 @@ func TestRejectsReplaceableParentSymlink(t *testing.T) {
 	}
 }
 func TestRejectsDatabaseSymlinkWithoutTouchingTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a Windows symlink requires Developer Mode or administrator privileges")
+	}
 	directory := t.TempDir()
 	target := filepath.Join(directory, "target.db")
 	contents := []byte("not a database")

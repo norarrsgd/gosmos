@@ -130,7 +130,11 @@ func (b *batchBuilder[T]) add(operation batchOperation[T], options []WriteOption
 	if !b.canPrepare() {
 		return
 	}
-	if strings.TrimSpace(operation.id) == "" || strings.ContainsAny(operation.id, "\"\\/\t\r\n?#") {
+	if err := validateDocumentID(operation.id); err != nil {
+		b.err = err
+		return
+	}
+	if strings.ContainsAny(operation.id, "\"\\/\t\r\n?#") {
 		b.err = validation("invalid batch document ID")
 		return
 	}
@@ -154,7 +158,6 @@ func (b *batchBuilder[T]) add(operation batchOperation[T], options []WriteOption
 		return
 	}
 	operation.etag = o.IfMatchEtag
-	// Include SDK operation envelopes and ETags, not just document body bytes.
 	envelope := map[string]any{"operationType": strings.ToUpper(operation.kind[:1]) + operation.kind[1:]}
 	if operation.kind != "create" && operation.kind != "upsert" {
 		envelope["id"] = operation.id
@@ -290,7 +293,6 @@ func (b *batchBuilder[T]) executeChunk(ctx context.Context, indexes []int, resul
 		}
 	}
 	response, err := container.ExecuteTransactionalBatch(ctx, batch, &azcosmos.TransactionalBatchOptions{})
-	// A transport failure can conceal a commit; clear cached reads conservatively.
 	if b.galaxy.options.cache != nil {
 		b.galaxy.options.cache.Clear()
 	}

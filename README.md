@@ -38,6 +38,7 @@ Property paths are validated, values are bound as parameters, and `Gravity` carr
 | Text search and hybrid ranking | Literal string predicates, full-text filters, RRF | [Full-text and hybrid search](docs/FULLTEXT_SEARCH.md) |
 | Transactions and partial updates | `Atomic`, `Bulk`, `Patch`, ETag preconditions | [Batches and patch](docs/BATCHES_AND_PATCH.md) |
 | Paging and consistency | Opaque tokens, per-request consistency, execution hints | [Query execution](docs/QUERY_EXECUTION.md) |
+| Explicit multi-partition queries | `WithScatterGather`, `AcrossPartitions`, global ordering and aggregates | [Scatter-gather](docs/SCATTER_GATHER.md) |
 | Caching and query statistics | `WithCache`, `WithTuner`, memory/JSON/SQLite storage | [Caching and statistics](docs/CACHING_AND_STATISTICS.md) |
 
 ## Two ways to use Gosmos
@@ -84,7 +85,7 @@ if err != nil {
 
 ## Know the execution boundary
 
-Gosmos executes queries in a logical partition or passes supported cross-partition shapes through the SDK gateway. It does not discover ranges, fan out queries, or merge results on the client.
+The stable Go SDK remains the default. Gosmos executes queries in a logical partition or sends eligible keyless queries through the gateway. With `WithScatterGather`, applications can query an explicit set of complete logical keys and merge supported results in pure Go. [Execution backends](docs/EXECUTION_BACKENDS.md) · [UniverseQuery parity](docs/FEATURE_PARITY.md)
 
 | Query shape | Full partition key | No partition key |
 |---|---|---|
@@ -98,12 +99,12 @@ Rejected shapes wrap `ErrUnsupportedCrossPartition` before a request is sent. Ve
 
 Other limits:
 
-- Partition keys contain one to three string components; partial hierarchical keys are not supported. Untagged `PartitionKeyer` entities declare their complete width with `WithPartitionKeyCount`.
+- Logical partition keys contain one to three string components. Untagged `PartitionKeyer` entities declare their complete width with `WithPartitionKeyCount`. Hierarchical prefix queries require an explicitly configured backend.
 - `Atomic` is one same-partition transaction. `Bulk` may partially succeed across transaction chunks.
 - Grouped or aggregate queries cannot also request ordering or ranking.
 - Query generation enforces [complexity, projection, and full-text budgets](docs/DECLARATIVE_QUERY_SYNTAX.md#query-construction-budgets) before execution.
 - Explicit read consistency cannot strengthen the account's consistency setting.
-- Stored procedures, conditional patch filter predicates, and automatic application of tuner recommendations are not supported.
+- `WithAutomaticTuning` can apply measured page-size recommendations to eligible v1 lists. Conditional patch predicates and stored procedures remain unavailable in Gosmos.
 
 ## Run the examples
 

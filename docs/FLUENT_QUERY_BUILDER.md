@@ -278,7 +278,7 @@ _ = statement.Params
 _ = statement.Shape
 ```
 
-`GenerateQuery` performs no I/O and does not apply the cross-partition execution guard. Build an unsupported cross-partition shape to inspect its SQL, then supply `InPartition` before executing it.
+`GenerateQuery` performs no I/O and does not apply the cross-partition shape guard. For execution, choose a complete key with `InPartition`, supply a set of complete keys using [`AcrossPartitions`](SCATTER_GATHER.md), or use a scope supported by a [configured executor](EXECUTION_BACKENDS.md). Use only one scope per builder.
 
 Generation and execution both enforce the shared [query construction budgets](DECLARATIVE_QUERY_SYNTAX.md#query-construction-budgets), including projection depth and full-text term limits. Budget failures wrap `gosmos.ErrValidation` before a database request.
 

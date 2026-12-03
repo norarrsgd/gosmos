@@ -1,0 +1,9 @@
+[
+  {"name":"weighted average skips missing fields","aggregate":"Avg","a":[{"value":1},{"value":2},{}],"b":[{"value":9}],"want":{"result":4}},
+  {"name":"sum skips missing fields","aggregate":"Sum","a":[{"value":1},{"value":2},{}],"b":[{"value":9}],"want":{"result":12}},
+  {"name":"minimum across partitions","aggregate":"Min","a":[{"value":1},{"value":2}],"b":[{"value":9}],"want":{"result":1}},
+  {"name":"maximum across partitions","aggregate":"Max","a":[{"value":1},{"value":2}],"b":[{"value":9}],"want":{"result":9}},
+  {"name":"count combines service counts","aggregate":"Count","a":[{"result":2}],"b":[{"result":1}],"want":{"result":3}},
+  {"name":"count of empty partitions","aggregate":"Count","a":[{"result":0}],"b":[],"want":{"result":0}},
+  {"name":"empty average omits the alias","aggregate":"Avg","a":[{}],"b":[],"want":{}}
+]

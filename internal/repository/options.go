@@ -1,9 +1,11 @@
 package repository
 
 import (
+	"reflect"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"github.com/norarrsgd/gosmos/execution"
 	"github.com/norarrsgd/gosmos/internal/cache"
 	"github.com/norarrsgd/gosmos/tuner"
 )
@@ -17,6 +19,10 @@ type galaxyOptions struct {
 	crossPartition    bool
 	autoProvision     bool
 	partitionKeyCount int
+	scatter           *ScatterGatherOptions
+	queryExecutor     execution.Executor
+	bulkConcurrency   int
+	tuningMaxPageSize int
 }
 
 type Option func(*galaxyOptions) error
@@ -63,6 +69,36 @@ func WithRecordQueries(enabled bool) Option {
 
 func WithCrossPartition(enabled bool) Option {
 	return func(o *galaxyOptions) error { o.crossPartition = enabled; return nil }
+}
+
+func WithQueryExecutor(executor execution.Executor) Option {
+	return func(o *galaxyOptions) error {
+		if executor == nil || (reflect.ValueOf(executor).Kind() == reflect.Pointer && reflect.ValueOf(executor).IsNil()) {
+			return validation("query executor is nil")
+		}
+		o.queryExecutor = executor
+		return nil
+	}
+}
+
+func WithBulkConcurrency(workers int) Option {
+	return func(o *galaxyOptions) error {
+		if workers < 1 || workers > 64 {
+			return validation("bulk concurrency must be between 1 and 64")
+		}
+		o.bulkConcurrency = workers
+		return nil
+	}
+}
+
+func WithAutomaticTuning(maxPageSize int) Option {
+	return func(o *galaxyOptions) error {
+		if maxPageSize < 1 || maxPageSize > 1000 {
+			return validation("automatic tuning page size limit must be between 1 and 1000")
+		}
+		o.tuningMaxPageSize = maxPageSize
+		return nil
+	}
 }
 
 // WithPartitionKeyCount declares the complete key width for an untagged PartitionKeyer.

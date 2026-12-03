@@ -155,6 +155,28 @@ func TestBulkConcurrencyBound(t *testing.T) {
 		t.Fatalf("active=%d %v", f.maxActive, err)
 	}
 }
+
+func TestBulkConfiguredConcurrency(t *testing.T) {
+	g, _ := testGalaxy(t)
+	f := &chunkFake{}
+	g.container = f
+	if err := WithBulkConcurrency(1)(&g.options); err != nil {
+		t.Fatal(err)
+	}
+	b := g.Bulk()
+	for i := range 20 {
+		b.Create(testEntity{Tenant: fmt.Sprintf("t%d", i)})
+	}
+	result, err := b.Execute(t.Context())
+	if err != nil || f.maxActive != 1 || len(result.Items) != 20 {
+		t.Fatalf("active=%d items=%d err=%v", f.maxActive, len(result.Items), err)
+	}
+	for _, invalid := range []int{0, -1, 65} {
+		if err := WithBulkConcurrency(invalid)(&g.options); !errors.Is(err, ErrValidation) {
+			t.Fatalf("workers=%d error=%v", invalid, err)
+		}
+	}
+}
 func TestCommittedBatchDecodeFailureIsSeparated(t *testing.T) {
 	const incompatibleBody = `{"tenant":42}`
 	t.Run("valid body", func(t *testing.T) {

@@ -2,9 +2,9 @@
 
 [Documentation home](../README.md) · [Execution and paging](QUERY_EXECUTION.md) · [Vector search](VECTOR_SEARCH.md)
 
-Gosmos supports two execution scopes: a complete logical partition, or the SDK gateway's eligible cross-partition query path. It does not discover partition ranges, fan out queries, merge results, or create custom cross-partition cursors.
+The default v1 backend supports complete logical keys and eligible keyless gateway queries. With `WithScatterGather`, `AcrossPartitions` can fan out across known complete logical keys and merge supported results. Explicit full-container or hierarchical prefix queries use a configured [query executor](EXECUTION_BACKENDS.md).
 
-## Supported shapes
+## Default backend shapes
 
 | Shape | Complete partition key | No partition key |
 |---|---|---|
@@ -43,7 +43,7 @@ The guard inspects query structure, including aggregates inside nested projectio
 
 ## Disallow all keyless queries
 
-Queries default to cross-partition execution, so a forgotten `InPartition` call runs across every tenant. Multi-tenant services should disable it and make partition scope mandatory.
+A keyless query can reach every tenant. Multi-tenant services that require a complete key can enforce that restriction at repository construction.
 
 ```go
 orders, err := gosmos.New[Order](client, "shop", "orders",
@@ -53,7 +53,7 @@ if err != nil {
 }
 ```
 
-This rejects even simple keyless filters. The default is to permit eligible gateway shapes. Use the option where repository callers should always supply a full key.
+This rejects keyless gateway queries, explicit scatter-gather, and explicit full-container or prefix execution before a request. Applications that enable cross-partition execution must authorize every supplied scope themselves.
 
 ## Handle a rejected shape
 
@@ -71,6 +71,6 @@ The error names the unsupported shapes. Local rejection makes no request and con
 
 ## Boundaries
 
-Gosmos does not offer ordered cross-partition continuation tokens, aggregate merging, vector top-k merging, or relevance-score fusion across caller-managed partition queries. If an application performs separate partition queries, the application owns ordering, limits, duplicate handling, consistency, cost, and continuation semantics for any combined result.
+The [scatter-gather guide](SCATTER_GATHER.md) covers ordered results, aggregate reduction, and budgets for explicit keys. Scatter-gather has no distributed cursor, partition discovery, or cross-partition ranking. The optional executor contract lets independently maintained backends expose their own validated capabilities.
 
 [Read paging and consistency behavior →](QUERY_EXECUTION.md)

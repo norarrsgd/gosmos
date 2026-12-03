@@ -35,7 +35,9 @@ func GetAs[R any, T Entity](ctx context.Context, o *Orbit[T]) (R, Gravity, error
 	var zero R
 	copy := *o
 	copy.input = o.input
-	if copy.input.Columns.Projection == nil {
+	if copy.across || copy.executorScope != "" {
+		copy.input.Columns.Top = 1
+	} else if copy.input.Columns.Projection == nil {
 		copy.input.Columns.Top = 1
 		copy.input.Columns.IsDistinct = false
 		copy.input.Columns.Aggregates = nil

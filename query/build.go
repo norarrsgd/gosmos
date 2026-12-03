@@ -58,7 +58,6 @@ func (b *builder) build() (string, error) {
 		}
 		b.groups = addUnique(b.groups, groupSet, p)
 	}
-	// Parameter names include an occurrence identity so equal-valued predicates never collapse.
 	var filters []string
 	nextSuffix := map[string]int{}
 	index := 0
@@ -276,7 +275,6 @@ func (b *builder) build() (string, error) {
 			}
 		}
 	}
-	// Cosmos rejects ordering and ranking with grouping, including legacy selections.
 	if (b.shape.Aggregate || len(b.groups) > 0) && (len(in.Sorting) > 0 || len(b.ranks) > 0) {
 		return "", fmt.Errorf("aggregate and grouped queries cannot be ordered or ranked")
 	}

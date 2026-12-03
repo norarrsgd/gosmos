@@ -2,19 +2,28 @@ package tuner
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/norarrsgd/gosmos/internal/securepath"
 )
 
+const maxStatisticsFileBytes = 4 << 20
+
 // File serializes access within this process; use one process per statistics file.
-type File struct{ path string }
+type File struct {
+	path      string
+	directory os.FileInfo
+}
 
 type fileLock struct {
 	slot chan struct{}
@@ -23,26 +32,49 @@ type fileLock struct {
 	info os.FileInfo
 }
 
-// locks serializes each statistics file; entries exist only while a caller holds or awaits the lock.
-// Callers share a lock when they name the same file on disk (case, hard-link, or normalization aliases)
-// or, for a file not yet created, the same path ignoring case.
 var locks struct {
 	sync.Mutex
 	active []*fileLock
 }
 
-func (f *File) lock(ctx context.Context) (func(), error) {
-	info, _ := os.Stat(f.path)
+func (f *File) lock(ctx context.Context) (*os.Root, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	root, err := f.openRoot()
+	if err != nil {
+		return nil, nil, err
+	}
+	info, _ := root.Lstat(filepath.Base(f.path))
+	if err := root.Close(); err != nil {
+		return nil, nil, err
+	}
+	unlock, err := lockStatisticsFile(ctx, f.path, info)
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err = f.openRoot()
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return root, func() {
+		root.Close()
+		unlock()
+	}, nil
+}
+
+func lockStatisticsFile(ctx context.Context, path string, info os.FileInfo) (func(), error) {
 	locks.Lock()
 	var l *fileLock
 	for _, a := range locks.active {
-		if info != nil && a.info != nil && os.SameFile(info, a.info) || strings.EqualFold(a.path, f.path) {
+		if info != nil && a.info != nil && os.SameFile(info, a.info) || strings.EqualFold(a.path, path) {
 			l = a
 			break
 		}
 	}
 	if l == nil {
-		l = &fileLock{slot: make(chan struct{}, 1), path: f.path}
+		l = &fileLock{slot: make(chan struct{}, 1), path: path}
 		locks.active = append(locks.active, l)
 	}
 	if l.info == nil {
@@ -75,40 +107,105 @@ func NewFile(path string) (*File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("statistics path must be absolute and clean")
 	}
-	info, err := os.Lstat(path)
-	if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0) {
-		return nil, fmt.Errorf("statistics file must be regular and owner-only")
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	// Resolving the parent directory gives aliases of one file (symlinked directories) the same lock.
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	dir, directory, err := securepath.ResolveDirectory(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	return &File{filepath.Join(dir, filepath.Base(path))}, nil
+	name := filepath.Base(path)
+	f := &File{path: filepath.Join(dir, name), directory: directory}
+	root, err := f.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, _, err := openStatisticsFile(root, name)
+	if err != nil {
+		return nil, err
+	}
+	if file != nil {
+		file.Close()
+	}
+	return f, nil
 }
 
-func (f *File) read() ([]Sample, error) {
-	b, err := os.ReadFile(f.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+func (f *File) openRoot() (*os.Root, error) {
+	root, err := os.OpenRoot(filepath.Dir(f.path))
 	if err != nil {
 		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err == nil {
+		switch {
+		case !os.SameFile(f.directory, info):
+			err = fmt.Errorf("statistics directory changed since opening")
+		default:
+			err = securepath.ValidateDirectory(filepath.Dir(f.path), info)
+		}
+	}
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func openStatisticsFile(root *os.Root, name string) (*os.File, os.FileInfo, error) {
+	info, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("statistics file must be regular")
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|statisticsReadFlags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := file.Stat()
+	if err == nil && !os.SameFile(info, opened) {
+		err = fmt.Errorf("statistics file changed while opening")
+	}
+	if err == nil {
+		err = securepath.ValidateFile(file, opened)
+	}
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, opened, nil
+}
+
+func (f *File) read(root *os.Root) ([]Sample, error) {
+	name := filepath.Base(f.path)
+	file, opened, err := openStatisticsFile(root, name)
+	if err != nil || file == nil {
+		return nil, err
+	}
+	defer file.Close()
+	if opened.Size() > maxStatisticsFileBytes {
+		return nil, fmt.Errorf("statistics file exceeds %d bytes", maxStatisticsFileBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(file, maxStatisticsFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxStatisticsFileBytes {
+		return nil, fmt.Errorf("statistics file exceeds %d bytes", maxStatisticsFileBytes)
 	}
 	var rows []Sample
 	if err = json.Unmarshal(b, &rows); err != nil {
-		backup, backupErr := os.CreateTemp(filepath.Dir(f.path), ".gosmos-corrupt-*")
+		backup, backupName, backupErr := newStatisticsTemp(root, ".gosmos-corrupt-")
 		if backupErr != nil {
 			return nil, backupErr
 		}
-		if backupErr = backup.Close(); backupErr != nil {
-			return nil, backupErr
+		if backupErr = backup.Close(); backupErr == nil {
+			backupErr = root.Rename(name, backupName)
 		}
-		if backupErr = os.Rename(f.path, backup.Name()); backupErr != nil {
-			os.Remove(backup.Name())
+		if backupErr != nil {
+			root.Remove(backupName)
 			return nil, backupErr
 		}
 		return nil, nil
@@ -117,15 +214,12 @@ func (f *File) read() ([]Sample, error) {
 }
 
 func (f *File) Samples(ctx context.Context, hash string, since time.Time) ([]Sample, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	unlock, err := f.lock(ctx)
+	root, unlock, err := f.lock(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	rows, err := f.read()
+	rows, err := f.read(root)
 	return filter(rows, hash, since), err
 }
 
@@ -136,12 +230,12 @@ func (f *File) Record(ctx context.Context, s Sample) error {
 	if err := validate(s); err != nil {
 		return err
 	}
-	unlock, err := f.lock(ctx)
+	root, unlock, err := f.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	rows, err := f.read()
+	rows, err := f.read(root)
 	if err != nil {
 		return err
 	}
@@ -153,11 +247,14 @@ func (f *File) Record(ctx context.Context, s Sample) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(f.path), ".gosmos-stats-*")
+	if len(b) > maxStatisticsFileBytes {
+		return fmt.Errorf("statistics file exceeds %d bytes", maxStatisticsFileBytes)
+	}
+	tmp, tmpName, err := newStatisticsTemp(root, ".gosmos-stats-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer root.Remove(tmpName)
 	if _, err = tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
@@ -165,6 +262,23 @@ func (f *File) Record(ctx context.Context, s Sample) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	// No fsync: statistics are advisory, and read() moves a truncated file aside instead of failing.
-	return os.Rename(tmp.Name(), f.path)
+	return root.Rename(tmpName, filepath.Base(f.path))
+}
+
+func newStatisticsTemp(root *os.Root, prefix string) (*os.File, string, error) {
+	name := prefix + rand.Text()
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		err = securepath.ValidateFile(f, info)
+	}
+	if err != nil {
+		f.Close()
+		root.Remove(name)
+		return nil, "", err
+	}
+	return f, name, nil
 }

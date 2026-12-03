@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 type keyField struct {
@@ -185,6 +186,9 @@ func stringKey(values []string, expected int) (azcosmos.PartitionKey, error) {
 		return key, validation("expected %d partition key components, received %d", expected, len(values))
 	}
 	for _, v := range values {
+		if !utf8.ValidString(v) {
+			return azcosmos.NewPartitionKey(), validation("partition key components must be valid UTF-8")
+		}
 		key = key.AppendString(v)
 	}
 	return key, nil

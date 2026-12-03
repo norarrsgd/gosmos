@@ -59,11 +59,11 @@ gosmos -> internal/repository -> query
 tuner/sqlite -> tuner
 ```
 
-`query` imports only the standard library; `query/architecture_test.go` enforces that boundary. Neither `query` nor `tuner` imports the root or repository package. Consumers can generate SQL without an SDK client or account.
+`query` imports only the standard library; `query/architecture_test.go` enforces that boundary. Neither `query` nor `tuner` imports the root or repository package. Consumers can generate SQL without an SDK client or account. The public `execution/` package depends on the standalone builder and defines SDK-neutral request and pager types for read-only adapters.
 
 SQLite lives in a separate module to keep its driver out of the core dependency graph. Its `go.mod` replaces the core module with `../..` for local development. Root `./...` checks do not traverse that module; test it separately.
 
-SQL generation and execution policy are separate. `query.Build` validates and describes the query; `internal/exec.Guard` decides whether that shape can execute without a partition key. `GenerateQuery` can therefore return valid SQL that repository execution rejects.
+SQL generation and execution policy are separate. `query.Build` validates and describes the query; `internal/exec` provides shape guards for the keyless gateway and scatter routes. `GenerateQuery` can therefore return valid SQL that repository execution rejects.
 
 ## Source ownership
 
@@ -79,7 +79,8 @@ All paths in this section are under `internal/repository/`.
 - `read_options.go`, `write_options.go`: consistency validation and ETag preconditions.
 - `orbit.go`, `cluster.go`: fluent state and predicates; `list.go` adapts declarative inputs and implements typed result entry points.
 - `select.go`: selected top-level JSON field names derived from a result struct.
-- `query_execution.go`: query validation, shape guard, SDK options/paging, decoding, single-result caching, and statistics recording.
+- `query_execution.go`, `query_gateway.go`, `query_tuning.go`: query validation, executor selection, raw page adaptation, decoding, single-result caching, and statistics or opt-in page-size tuning.
+- `scatter_options.go`, `scatter_plan.go`, `scatter_execution.go`, `scatter_order.go`, `scatter_aggregate.go`: bounded explicit-key execution, shape planning, ordered merge, and aggregate reduction. The coordinator uses the same stable pager adapter as ordinary reads.
 - `batch.go`: shared operation preparation, validation, transaction execution, and results; `atomic_batch.go` and `bulk_batch.go` define the public builders and execution boundaries.
 - `patch.go`: typed path validation, SDK patch construction, and point-patch execution.
 - `gravity.go`, `hints.go`, `errors.go`: metadata, execution hints, contextual errors, and public error classification.
@@ -104,7 +105,7 @@ Parameter names are opaque and distinguish predicate occurrences, even when valu
 
 Generation preflights at most 1,024 combined structural nodes, 64 KiB of metadata, and 1,024 parameters before rendering or hashing predicate IDs. Ordered deduplication uses membership maps; repeated binding identities use per-base suffix counters. Final SQL is limited to 256 KiB. Full-text arrays have at most 64 terms per predicate, 1,024 bytes per term, and 64 KiB total term bytes across a query. These are local library budgets, not Cosmos service limits; arbitrary ordinary parameter values still need application limits.
 
-Projection JSON uses a token preflight to cap container nesting and a single standard-library wire-tree decode, with no nested custom-decoder calls. JSON input/output is limited to 256 KiB per projection; tree conversion and programmatic `Build` share the 32-level depth, item-count, and metadata budgets. Failed JSON decoding preserves the previous projection. See `docs/DECLARATIVE_QUERY_SYNTAX.md` for the exported budget constants and counting rules.
+Projection JSON uses a token preflight to cap container nesting and a single standard-library wire-tree decode, with no nested custom-decoder calls. JSON input/output is limited to 256 KiB per projection; tree conversion and programmatic `Build` share the 32-level depth, item-count, and metadata budgets. Failed JSON decoding preserves the previous projection. `FuzzProjectionJSON` expects every successfully decoded projection to encode again unless escaping pushes the output past the byte limit. See `docs/DECLARATIVE_QUERY_SYNTAX.md` for the exported budget constants and counting rules.
 
 ## Entities, JSON, and partition keys
 
@@ -112,19 +113,19 @@ Projection JSON uses a token preflight to cap container nesting and a single sta
 
 Create and modify prepare an addressable top-level copy. Read the returned entity for generated IDs or timestamps. This is a shallow copy: custom capability methods must not assume nested pointers, maps, or slices were deep-cloned. `Modify` replaces the entire stored document; use `Patch` for targeted changes.
 
-Every create, modify, and batch model write requires the prepared JSON to be an object with exactly one top-level string `id` equal to `Entity.GetID()`. Missing, duplicate, non-string, or divergent serialized IDs fail with `ErrValidation` before transport. This keeps generated IDs and returned-copy semantics aligned with the identity Cosmos consumes for body-only create and upsert operations.
+Every create, modify, and batch model write requires the prepared JSON to be an object with exactly one top-level string `id` equal to `Entity.GetID()`. Missing, duplicate, non-string, or divergent serialized IDs fail with `ErrValidation` before transport. Document IDs must be valid UTF-8 and cannot be standalone dot path segments. Point reads validate the ID and key before cache lookup.
 
 Tagged partition keys use `gosmos:"pk=1"` through `pk=3`, with unique contiguous levels. Fields must be exported strings or string pointers and cannot be excluded from JSON. Null pointer values are invalid. JSON tags determine stored field names and provisioning paths; untagged anonymous value structs are traversed.
 
-`PartitionKeyer` overrides tagged extraction for writes. Partition-key tags still declare the complete component count; an untagged `PartitionKeyer` must use `WithPartitionKeyCount` before explicit point/query keys can execute. Unknown widths and partial hierarchical keys fail before transport. The option declares width only and does not provide provisioning paths.
+`PartitionKeyer` overrides tagged extraction for writes. Partition-key tags still declare the complete component count; an untagged `PartitionKeyer` must use `WithPartitionKeyCount` before explicit point/query keys can execute. Unknown widths, invalid UTF-8, and incomplete keys fail before transport. An explicit `InPartition` call with zero components also fails. The option declares width only and does not provide provisioning paths.
 
 `WithNamingPolicy` transforms source query path segments. It does not change entity JSON serialization or explicit projection output names. Keep query paths and stored JSON consistent. `SelectAs[R]` selects result-struct JSON field names; `ListAs[R]`, `GetAs[R]`, and `PagedAs[R]` only choose the decoding type and do not infer a projection. Use `Project` for nested output shapes and computed expressions.
 
 ## Query execution and paging
 
-The normal flow is `Orbit` or declarative `ListOptions` -> `query.Build` -> shape guard and complete-key validation -> SDK pager -> JSON decoding and `Gravity`. Gosmos does not discover partition ranges, fan out queries, or merge results on the client.
+The normal flow is `Orbit` or declarative `ListOptions` -> `query.Build` -> scope and capability checks -> query executor -> JSON decoding and `Gravity`. The v1 executor remains the default. Explicit complete-key sets use `WithScatterGather` and `AcrossPartitions`. `WithQueryExecutor` is selected only by `AcrossContainer` or `InPartitionPrefix` and receives an explicit non-Session consistency override. Neither route discovers partitions or widens the requested scope. [Backend contract and deployment limits](docs/EXECUTION_BACKENDS.md)
 
-Without a key, eligible filters, field/object projections, and plain joins pass through the SDK gateway. Ordering, TOP, DISTINCT, aggregates, GROUP BY, vector search, full-text ranking, and RRF require a complete key. `WithCrossPartition(false)` rejects every keyless query before network execution. Grouped or aggregate queries cannot also request ordering or ranking. Search still requires suitable Cosmos features, policies, and indexes.
+The default keyless gateway supports eligible filters, field/object projections, and plain joins. It rejects stateful shapes before transport. `WithCrossPartition(false)` rejects any route beyond a single complete key. Scatter-gather admits a bounded subset of ordered whole-document queries and flat aliased aggregates over its documented numeric domain. It accumulates known RU, exposes redacted diagnostics, and does not expose partition tokens as global continuations. [Scatter-gather limits](docs/SCATTER_GATHER.md)
 
 Result entry points differ:
 
@@ -132,10 +133,10 @@ Result entry points differ:
 - `List` consumes all service pages. A page-size hint does not limit total results.
 - Query `Get` reads past empty pages and stops at the first decoded item, requesting one item per service page. No result becomes `ErrNotFound`.
 - Without `Project`, query `Get` sets TOP 1 and clears distinct, aggregates, joins, sorting, grouping, and hints while preserving filters and selected columns. `OrderBy(...).Get()` therefore does not select by that order; use `Top(1).List()` for ordered entity results.
-- With `Project`, query `Get` preserves the configured shape and hints, adding TOP 1 only if TOP is unset. Every query `Get` has TOP and requires a partition key.
+- With `Project`, default v1 query `Get` preserves the configured shape and hints, adding TOP 1 only if TOP is unset. Default v1 Get needs a complete key. Explicit scatter-gather and alternate routes preserve the input shape with TOP 1.
 - `Paged` accepts sizes 1 through 1,000 and consumes empty pages until a non-empty page or exhaustion. GROUP BY instead consumes available pages. Tokens are opaque SDK values; keep the query, bindings, consistency, and key stable between calls.
 
-Any nonzero `Hints` value is mutually exclusive with paging. `MaxItemCount` and continuation-token size map to SDK hints. `MaxConcurrency`, `MaxBufferedItemCount`, and optimistic direct execution are compatibility settings with no query-execution effect. Strategy labels do not select a different SDK transport: `SinglePartition` requires a key, and `Gateway` does not bypass the guard or discard a supplied key.
+Any nonzero `Hints` value is mutually exclusive with paging. On the default v1 route, `MaxItemCount` and continuation-token size map to SDK hints. Concurrency, buffering, and optimistic direct execution remain compatibility no-ops there. Explicit scopes require `Auto` and validate unsupported options. Scatter-gather and alternate queries bypass the document cache.
 
 Read consistency precedence is operation override -> repository default -> SDK/account behavior. An override cannot strengthen account consistency; service errors remain visible. Any explicit level bypasses cache lookup and population without refreshing old entries.
 
@@ -143,7 +144,7 @@ Read consistency precedence is operation override -> repository default -> SDK/a
 
 `Atomic` executes one transaction in one logical partition, with at most 100 operations and a 2 MiB estimated payload. Oversized batches fail before execution; splitting would change the transaction boundary. Model-derived keys must match the transaction key.
 
-`Bulk` accepts at most 10,000 operations or 64 MiB of aggregate estimated payload, groups them by a collision-safe partition identity in expected linear time, chunks at the atomic operation/payload limits, and runs at most four partition pipelines concurrently. Grouping and partition dispatch observe context cancellation. Chunks within a partition retain input order. A failed chunk stops later chunks in that partition; other partitions may continue. Earlier commits survive later errors or cancellation. Results preserve original order and identify unattempted operations; reconcile them before retrying. Transport errors can leave commit outcomes uncertain.
+`Bulk` accepts at most 10,000 operations or 64 MiB of aggregate estimated payload, groups them by a collision-safe partition identity in expected linear time, chunks at the atomic operation/payload limits, and defaults to four concurrent partition pipelines. `WithBulkConcurrency` changes that cap independently of queries. Grouping and partition dispatch observe context cancellation. Chunks within a partition retain input order. A failed chunk stops later chunks in that partition; other partitions may continue. Earlier commits survive later errors or cancellation. Results preserve original order and identify unattempted operations; reconcile them before retrying. Transport errors can leave commit outcomes uncertain.
 
 Batch results keep service outcomes separate from local response decoding. `Committed` requires a successful transaction and a 2xx operation status. An incompatible returned resource body sets `DecodeError` without setting `Err` or the top-level execution error, so callers do not retry an already committed write; failed decoding also leaves any prepared entity intact instead of exposing a partially decoded value.
 
@@ -167,14 +168,14 @@ Mutating requests clear the repository cache conservatively, including uncertain
 
 `WithTuner` records query executions, not CRUD or batches. Cache hits do not record a database execution. Samples contain a hash of normalized SQL and execution metadata rather than raw parameter values. Recording uses a bounded context independent of query cancellation. Storage failure goes into `Gravity.StatisticsError` without replacing the database result or primary error.
 
-`tuner/recommendation.go` analyzes the last 24 hours of samples, excluding future timestamps. It requires ten samples overall, three per candidate hint configuration, and five per candidate strategy. Recommendations and shape-based `Defaults` are explicit advisory calls; execution never applies them automatically.
+`tuner/recommendation.go` analyzes the last 24 hours of samples, excluding future timestamps. It requires ten samples overall, three per candidate hint configuration, and five per candidate strategy. Recommendations and shape-based `Defaults` are advisory by default. `WithAutomaticTuning` can apply only observed successful page-size hints to eligible v1 lists. It caps the applied value and records automatically tuned reads under a separate hash. Scatter-gather and alternate queries reuse the existing statistics schema.
 
 Storage implementations share the contract in `tuner/storage.go`:
 
 - `memory.go`: latest 1,000 records per store.
-- `file.go`: latest 1,000 records per JSON file. Paths must be absolute and clean, the parent must exist, and existing files must be regular and owner-only. Construction resolves and pins parent-directory symlinks. Context-aware locks serialize aliases of the same on-disk file within one process, release canceled acquisitions before I/O, and remove idle entries. Use one writer process per file.
+- `file.go`: latest 1,000 records, up to 4 MiB, per JSON file. `internal/securepath` validates Unix ownership and modes, macOS extended ACLs, and Windows DACLs before accepting a directory or using an opened file. Windows paths use drive letters and reject directory reparse points. Context-aware locks serialize file aliases within one process and remove idle entries. Waiting calls release their directory handles and reopen the verified parent after acquiring the lock. Reads verify open-file identity and bound bytes before decoding. Use one writer process per file.
 - File writes use an owner-only temporary file and rename without `fsync`. Corrupt JSON moves to `.gosmos-corrupt-*` and history restarts empty. Backups are not pruned automatically; crash recovery can discard retained statistics.
-- `sqlite/storage.go`: optional pure-Go SQLite adapter, one connection, transactional insert/prune, and latest 10,000 rows across hashes. On Unix, construction requires a current-user-owned, non-group/world-writable parent and rejects replaceable directory-chain entries. Construction retains the resolved directory and database handles and verifies SQLite's live main database is the same regular, owner-only file before schema initialization. The driver receives an escaped `file:` URI so filename characters cannot become connection options or redirect the database. There is no background batching or application retry loop. The caller owns `Close` after repository use finishes.
+- `sqlite/storage.go`: optional pure-Go SQLite adapter, one connection, transactional insert/prune, and latest 10,000 rows across hashes. It shares the JSON store's access checks through `internal/securepath`. Construction retains the resolved directory and database handles and verifies the identity and access rules of SQLite's live main database before schema initialization. The driver receives an escaped `file:` URI so filename characters cannot become connection options or redirect the database. There is no background batching or application retry loop. The caller owns `Close` after repository use finishes.
 
 Statistics paths are application configuration, not request inputs. `WithRecordQueries(true)` is separate from statistics and attaches SQL plus bindings to `Gravity.Query`; it defaults off. `GenerateQuery` always exposes bindings. Avoid logging sensitive values.
 
@@ -194,9 +195,9 @@ Executable GitHub Actions are pinned to full commit SHAs with release comments, 
 Add tests beside the package that owns the behavior:
 
 - `query/build_test.go`, `security_test.go`, `limits_test.go`, and projection JSON tests: SQL shape, validation, injection attempts, naming policies, structured inputs, normalization, complexity/full-text budgets, and projection JSON depth/size/fuzz regressions.
-- `query/corpus_test.go` with `testdata/corpus/`: vendored SQL/binding/error regression cases. Normal Go tests need neither .NET nor Cosmos. `tools/sync-corpus` validates fixture metadata/schema; exporter requirements are in `tools/UniverseCorpusExporter/README.md`.
+- `query/corpus_test.go` with `testdata/corpus/`: vendored SQL/binding/error regression cases. `testdata/execution/` contains separate page and reduction fixtures. Normal Go tests need neither .NET nor Cosmos. `tools/sync-corpus` validates SQL fixture metadata/schema; exporter requirements are in `tools/UniverseCorpusExporter/README.md`.
 - `internal/repository/*_test.go`: fake SDK containers for metadata, CRUD, consistency, paging, cache interaction, statistics, batches, and patch behavior.
-- `internal/exec/guard_test.go`: cross-partition rejection before SDK execution.
+- `internal/exec/guard_test.go`: cross-partition shape rejection before SDK execution. Repository scatter tests cover budgets, cancellation, merge semantics, and scoped backend dispatch. The public live scatter test is opt-in for a dedicated read-only fixture.
 - `internal/cache/cache_test.go`: FIFO, expiry, copying, and invalidation generations.
 - `tuner/storage_test.go` and `tuner/sqlite/storage_test.go`: storage, recommendations, paths/locks, retention, and transactional failure behavior.
 - `gosmos_test.go`: public facade compatibility. `examples/darkmatter/main_test.go` covers the example harness.
@@ -215,6 +216,7 @@ Documentation entry points:
 - `docs/GETTING_STARTED.md`: client/repository setup, entities, keys, and local module use.
 - `docs/FLUENT_QUERY_BUILDER.md`, `docs/DECLARATIVE_QUERY_SYNTAX.md`: fluent and structured inputs.
 - `docs/QUERY_EXECUTION.md`, `docs/CROSS_PARTITION.md`: result semantics, paging, consistency, hints, and execution boundaries.
+- `docs/SCATTER_GATHER.md`, `docs/EXECUTION_BACKENDS.md`, `docs/FEATURE_PARITY.md`: explicit-key execution, resource limits, adapter requirements, and UniverseQuery parity.
 - `docs/VECTOR_SEARCH.md`, `docs/FULLTEXT_SEARCH.md`: search prerequisites and construction.
 - `docs/BATCHES_AND_PATCH.md`: ETags, transaction boundaries, partial success, and patch paths.
 - `docs/CACHING_AND_STATISTICS.md`: cache ownership, persistence, and advisory recommendations.

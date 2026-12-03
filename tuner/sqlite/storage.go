@@ -10,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/norarrsgd/gosmos/internal/securepath"
 	"github.com/norarrsgd/gosmos/tuner"
 	_ "modernc.org/sqlite"
 )
@@ -29,7 +31,7 @@ func Open(path string) (*Storage, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, fmt.Errorf("statistics path must be absolute and clean")
 	}
-	directoryPath, directoryInfo, e := secureDirectory(filepath.Dir(path))
+	directoryPath, directoryInfo, e := securepath.ResolveDirectory(filepath.Dir(path))
 	if e != nil {
 		return nil, e
 	}
@@ -50,6 +52,9 @@ func Open(path string) (*Storage, error) {
 	if !os.SameFile(directoryInfo, openedDirectoryInfo) {
 		return nil, fmt.Errorf("statistics directory changed while opening")
 	}
+	if e = securepath.ValidateDirectory(directoryPath, openedDirectoryInfo); e != nil {
+		return nil, e
+	}
 
 	path = filepath.Join(directoryPath, filepath.Base(path))
 	f, e := openDatabaseFile(path)
@@ -63,8 +68,11 @@ func Open(path string) (*Storage, error) {
 		}
 	}()
 
-	// Escape path characters so the driver cannot interpret them as DSN options.
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	uriPath := filepath.ToSlash(path)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := url.URL{Scheme: "file", Path: uriPath}
 	db, e := sql.Open("sqlite", dsn.String())
 	if e != nil {
 		return nil, e
@@ -114,8 +122,8 @@ func openDatabaseFile(path string) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = validateDatabaseInfo(info); e != nil {
-		return nil, e
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("statistics file must be regular")
 	}
 	f, e := openFileNoFollow(path, os.O_RDWR, 0)
 	if e != nil {
@@ -130,7 +138,7 @@ func openDatabaseFile(path string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("statistics file changed while opening")
 	}
-	if e = validateDatabaseInfo(openedInfo); e != nil {
+	if e = securepath.ValidateFile(f, openedInfo); e != nil {
 		f.Close()
 		return nil, e
 	}
@@ -142,14 +150,7 @@ func validateDatabaseFile(f *os.File) error {
 	if e != nil {
 		return e
 	}
-	return validateDatabaseInfo(info)
-}
-
-func validateDatabaseInfo(info os.FileInfo) error {
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || !ownedByProcess(info) {
-		return fmt.Errorf("statistics file must be a regular owner-only file owned by the current user")
-	}
-	return nil
+	return securepath.ValidateFile(f, info)
 }
 
 func verifyLiveDatabase(db *sql.DB, path string, expected *os.File) error {
@@ -161,10 +162,7 @@ func verifyLiveDatabase(db *sql.DB, path string, expected *os.File) error {
 	if e != nil {
 		return e
 	}
-	if e = validateDatabaseInfo(pathInfo); e != nil || !os.SameFile(expectedInfo, pathInfo) {
-		if e != nil {
-			return e
-		}
+	if !pathInfo.Mode().IsRegular() || !os.SameFile(expectedInfo, pathInfo) {
 		return fmt.Errorf("statistics file changed before database connection")
 	}
 
@@ -186,13 +184,10 @@ func verifyLiveDatabase(db *sql.DB, path string, expected *os.File) error {
 		if statErr != nil {
 			return statErr
 		}
-		if e = validateDatabaseInfo(liveInfo); e != nil {
-			return e
-		}
 		if !os.SameFile(expectedInfo, liveInfo) {
 			return fmt.Errorf("SQLite opened a different statistics file")
 		}
-		return nil
+		return securepath.ValidateFile(expected, liveInfo)
 	}
 	if e = rows.Err(); e != nil {
 		return e
@@ -212,7 +207,6 @@ func (s *Storage) Record(ctx context.Context, v tuner.Sample) error {
 	if e != nil {
 		return e
 	}
-	// One transaction, so cancellation never leaves an inserted row unpruned.
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -222,7 +216,6 @@ func (s *Storage) Record(ctx context.Context, v tuner.Sample) error {
 	if e != nil {
 		return e
 	}
-	// Rowids grow monotonically because only the oldest rows are deleted.
 	last, e := result.LastInsertId()
 	if e != nil {
 		return e

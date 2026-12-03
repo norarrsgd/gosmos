@@ -28,8 +28,6 @@ func writeOptions(options []WriteOption) (*azcosmos.ItemOptions, error) {
 	return o, nil
 }
 
-// entityCopy returns an addressable top-level copy so optional pointer setters work
-// without changing the caller's document.
 func entityCopy[T Entity](item T) (T, reflect.Value, error) {
 	var zero T
 	v := reflect.ValueOf(item)
@@ -129,8 +127,8 @@ func (g *Galaxy[T]) Get(ctx context.Context, id string, pk []string, options ...
 	if err := ctx.Err(); err != nil {
 		return zero, Gravity{}, g.failure("get", err)
 	}
-	if strings.TrimSpace(id) == "" {
-		return zero, Gravity{}, g.failure("get", validation("document ID is required"))
+	if err := validateDocumentID(id); err != nil {
+		return zero, Gravity{}, g.failure("get", err)
 	}
 	if len(options) > 1 {
 		return zero, Gravity{}, g.failure("get", validation("only one ReadOptions value is allowed"))
@@ -191,8 +189,8 @@ func (g *Galaxy[T]) Remove(ctx context.Context, id string, pk []string, options 
 	if err := ctx.Err(); err != nil {
 		return Gravity{}, g.failure("remove", err)
 	}
-	if strings.TrimSpace(id) == "" {
-		return Gravity{}, g.failure("remove", validation("document ID is required"))
+	if err := validateDocumentID(id); err != nil {
+		return Gravity{}, g.failure("remove", err)
 	}
 	key, err := g.metadata.explicitKey(pk)
 	if err != nil {

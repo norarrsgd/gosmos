@@ -5,17 +5,23 @@ import (
 	"encoding/json"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"github.com/norarrsgd/gosmos/execution"
 	"github.com/norarrsgd/gosmos/query"
 )
 
 // Orbit builds a query. Create a separate Orbit for each concurrent operation.
 type Orbit[T Entity] struct {
-	g     *Galaxy[T]
-	input query.Input
-	pk    []string
-	read  ReadOptions
-	hints Hints
-	err   error
+	g             *Galaxy[T]
+	input         query.Input
+	pk            []string
+	partitions    [][]string
+	across        bool
+	explicitKey   bool
+	executorScope execution.Scope
+	prefix        []string
+	read          ReadOptions
+	hints         Hints
+	err           error
 }
 
 func (g *Galaxy[T]) Query() *Orbit[T] { return &Orbit[T]{g: g} }
@@ -27,7 +33,67 @@ func (o *Orbit[T]) Cluster(fn func(*ClusterBuilder)) *Orbit[T] {
 	o.input.Clusters = append(o.input.Clusters, query.Cluster{Catalysts: b.items})
 	return o
 }
-func (o *Orbit[T]) InPartition(pk ...string) *Orbit[T] { o.pk = append([]string(nil), pk...); return o }
+func (o *Orbit[T]) InPartition(pk ...string) *Orbit[T] {
+	if o.across || o.executorScope != "" {
+		o.err = validation("conflicting partition scopes")
+	}
+	o.explicitKey = true
+	o.pk = append([]string(nil), pk...)
+	return o
+}
+
+// AcrossPartitions queries only the supplied complete logical partition keys.
+func (o *Orbit[T]) AcrossPartitions(keys [][]string) *Orbit[T] {
+	o.across = true
+	if o.explicitKey || len(o.pk) != 0 || o.executorScope != "" {
+		o.err = validation("conflicting partition scopes")
+		return o
+	}
+	maxKeys := defaultScatterPartitions
+	if o.g.options.scatter != nil {
+		maxKeys = o.g.options.scatter.MaxPartitions
+	}
+	if len(keys) == 0 || len(keys) > maxKeys {
+		o.err = validation("scatter-gather requires 1 to %d partition keys", maxKeys)
+		return o
+	}
+	o.partitions = make([][]string, len(keys))
+	for i, key := range keys {
+		if err := o.g.metadata.validateScatterKey(key); err != nil {
+			o.err = err
+			return o
+		}
+		o.partitions[i] = append([]string(nil), key...)
+	}
+	return o
+}
+
+// AcrossContainer uses the configured query executor for a full-container query.
+func (o *Orbit[T]) AcrossContainer() *Orbit[T] {
+	return o.setExecutorScope(execution.Container, nil)
+}
+
+// InPartitionPrefix uses the configured executor for a nonempty hierarchical key prefix.
+func (o *Orbit[T]) InPartitionPrefix(prefix ...string) *Orbit[T] {
+	if len(prefix) == 0 || len(prefix) >= o.g.metadata.componentCount {
+		o.err = validation("partition prefix requires a known hierarchical key and fewer components than its full key")
+		return o
+	}
+	if err := validateScopedComponents(prefix); err != nil {
+		o.err = err
+		return o
+	}
+	return o.setExecutorScope(execution.PartitionPrefix, prefix)
+}
+
+func (o *Orbit[T]) setExecutorScope(scope execution.Scope, prefix []string) *Orbit[T] {
+	if o.explicitKey || len(o.pk) != 0 || o.across || o.executorScope != "" {
+		o.err = validation("conflicting partition scopes")
+		return o
+	}
+	o.executorScope, o.prefix = scope, append([]string(nil), prefix...)
+	return o
+}
 func (o *Orbit[T]) Top(n int) *Orbit[T] {
 	if n < 1 {
 		o.err = validation("TOP must be positive")

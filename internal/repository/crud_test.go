@@ -3,10 +3,13 @@ package repository
 import (
 	"context"
 	"errors"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"github.com/norarrsgd/gosmos/internal/cache"
 )
 
 type testEntity struct {
@@ -79,6 +82,59 @@ func TestCRUD(t *testing.T) {
 	_, err = g.Remove(context.Background(), created.ID, []string{"t"}, IfMatch("etag"))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPointOperationsRejectInvalidIdentityBeforeTransport(t *testing.T) {
+	malformed := string([]byte{0xff})
+	for _, input := range []struct {
+		name, id, partition string
+	}{
+		{"malformed ID", malformed, "tenant"},
+		{"malformed key", "document", malformed},
+		{"dot ID", ".", "tenant"},
+		{"double-dot ID", "..", "tenant"},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			g, _ := testGalaxy(t)
+			f := &patchFake{}
+			f.err = errors.New("unexpected point transport")
+			g.container = f
+			g.options.cache = cache.New(2, time.Minute)
+			pk := []string{input.partition}
+			item := testEntity{Base: Base{ID: input.id}, Tenant: input.partition}
+			_, _, err := g.Get(t.Context(), input.id, pk)
+			if !errors.Is(err, ErrValidation) {
+				t.Errorf("get: %v", err)
+			}
+			_, err = g.Remove(t.Context(), input.id, pk)
+			if !errors.Is(err, ErrValidation) {
+				t.Errorf("remove: %v", err)
+			}
+			_, _, err = g.Modify(t.Context(), item)
+			if !errors.Is(err, ErrValidation) {
+				t.Errorf("modify: %v", err)
+			}
+			_, err = g.Patch(t.Context(), input.id, pk, func(p *Patch[testEntity]) { p.Set("addedOn", "test") })
+			if !errors.Is(err, ErrValidation) {
+				t.Errorf("patch: %v", err)
+			}
+			if f.options != nil || f.calls != 0 {
+				t.Fatal("invalid identity reached point transport")
+			}
+		})
+	}
+}
+
+func TestPointReadAcceptsUnicode(t *testing.T) {
+	g, f := testGalaxy(t)
+	f.body = []byte(`{"id":"référence","tenant":"東京"}`)
+	g.options.cache = cache.New(2, time.Minute)
+	for _, wantRU := range []float64{1, 0} {
+		row, gravity, err := g.Get(t.Context(), "référence", []string{"東京"})
+		if err != nil || row.ID != "référence" || gravity.RU != wantRU {
+			t.Fatalf("got ID %q, RU %v, error %v", row.ID, gravity.RU, err)
+		}
 	}
 }
 

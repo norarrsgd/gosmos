@@ -7,6 +7,8 @@ import (
 	"io"
 )
 
+var errProjectionJSONTooLarge = fmt.Errorf("projection exceeds %d JSON bytes", MaxProjectionJSONBytes)
+
 type projectionJSON struct {
 	Items []projectionItemJSON `json:"items"`
 }
@@ -29,7 +31,7 @@ func (p Projection) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > MaxProjectionJSONBytes {
-		return nil, fmt.Errorf("projection exceeds %d JSON bytes", MaxProjectionJSONBytes)
+		return nil, errProjectionJSONTooLarge
 	}
 	return data, nil
 }
@@ -49,9 +51,8 @@ func projectionWire(p Projection) projectionJSON {
 // UnmarshalJSON decodes a structured projection; Build validates its names and paths.
 func (p *Projection) UnmarshalJSON(data []byte) error {
 	if len(data) > MaxProjectionJSONBytes {
-		return fmt.Errorf("projection exceeds %d JSON bytes", MaxProjectionJSONBytes)
+		return errProjectionJSONTooLarge
 	}
-	// Bound even unknown JSON fields before the standard decoder builds the wire tree.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	depth := 0

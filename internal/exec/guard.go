@@ -31,3 +31,11 @@ func Guard(s query.Shape, partitioned, crossPartition bool) error {
 	}
 	return nil
 }
+
+// GuardScatter rejects shapes whose results cannot be composed by the explicit-key coordinator.
+func GuardScatter(s query.Shape) error {
+	if s.Distinct || s.GroupBy || s.Vector || s.FullText || s.RRF {
+		return fmt.Errorf("%w: scatter-gather query shape", ErrUnsupportedCrossPartition)
+	}
+	return nil
+}

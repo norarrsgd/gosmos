@@ -114,7 +114,7 @@ _ = statement
 
 `Build` returns a snapshot. Adding later fields to the builder does not change that snapshot. Projection output names are independent of source names; nested keys are JSON-escaped, while root aliases must meet SQL-alias validation.
 
-For aggregate projections, selected scalar fields become grouping keys, including scalar fields nested inside an object. Ranking and ordering cannot accompany grouped or aggregate projections.
+For aggregate projections, selected scalar fields become grouping keys, including scalar fields nested inside an object. [`Build`](../query/build.go) rejects ordering and ranking on grouped or aggregate queries for both legacy selections and structured projections.
 
 ## Execute declarative inputs
 
@@ -155,7 +155,7 @@ for _, name := range names {
 
 `Normalize` rewrites parameter references outside quoted text to `@p0`, `@p1`, and so on. The names slice identifies the original bindings in first-reference order. Repeated references retain their relationship to the original parameter.
 
-Normalization is useful for comparisons and statistics. It is not a value sanitizer, an execution method, or a reason to treat SQL text as safe to log with application values.
+Normalization is useful for comparisons and statistics. It is not a value sanitizer, an execution method, or a reason to treat SQL text as safe to log with application values. [`Build`](../query/build.go) gives each predicate occurrence its own binding identity so equal-valued predicates retain their separate bindings.
 
 ## Identifier and value validation
 
@@ -169,14 +169,14 @@ The builder does not prove that a property exists in your container schema, that
 
 ## Query construction budgets
 
-`query.Build`, fluent `GenerateQuery`, and repository execution share fixed local budgets. Oversized inputs return validation errors before SDK submission; no partial statement or bindings are returned. The exported constants live in `query`:
+`query.Build`, fluent `GenerateQuery`, and repository execution share fixed local budgets. [`validateInputBudget`](../query/limits.go) rejects oversized inputs before rendering SQL, hashing predicate identities, or expanding terms. Oversized inputs produce a validation error without a partial statement or bindings. The exported constants live in `query`:
 
 - `MaxQueryNodes`: 1,024 total clusters, catalysts, comparison operands, selected columns, aggregates, sorting entries, group entries, joins, and projection items. Duplicates count toward the budget before deduplication.
 - `MaxQueryTextBytes`: 64 KiB total query metadata, including paths, aliases, output names, predicate IDs, operators, connectors, and ranking weights. Ordinary bound values are excluded.
 - `MaxQueryParameters`: 1,024 bindings, counting each `FTScore` term separately.
 - `MaxSQLBytes`: 256 KiB of generated SQL, including escaped output names and transformed source paths.
 - `MaxProjectionDepth`: 32 projection levels, including the root. Programmatic projections and JSON projections use the same depth, item, and metadata budgets.
-- `MaxProjectionJSONBytes`: 256 KiB per encoded projection. Decoding also bounds JSON container nesting, including unknown fields, before decoding the wire tree. Surrounding request whitespace and the enclosing input are the application's responsibility.
+- `MaxProjectionJSONBytes`: 256 KiB per encoded projection. JSON escaping can make the encoded output larger than the input accepted by the decoder. [`Projection.UnmarshalJSON`](../query/projection_json.go) also bounds JSON container nesting, including unknown fields, before decoding the wire tree. Surrounding request whitespace and the enclosing input are the application's responsibility.
 - Full-text term arrays allow `MaxFullTextTerms` (64) terms per predicate and `MaxFullTextTermBytes` (1,024) bytes per term, with `MaxFullTextBytes` (64 KiB) total term bytes across the query.
 
 Projection JSON keeps the same `items`, `name`, `column`, `alias`, `aggregate`, and `object` representation. A failed decode leaves the existing projection unchanged. Apply request-body and ordinary parameter-value limits in the application as well; these generation budgets do not bound arbitrary bound arrays, maps, or document values.

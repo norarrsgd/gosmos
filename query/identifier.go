@@ -75,18 +75,13 @@ func jsonString(s string) string {
 
 // FormatProperty validates and bracket-formats a source path without a naming policy.
 func FormatProperty(alias, path string) (string, error) { return formatProperty(alias, path, nil) }
-func formatProperty(alias, path string, policy func(string) string) (string, error) {
-	if alias == "" {
-		alias = "c"
+
+// PropertySegments returns the validated stored path used by the SQL builder.
+func PropertySegments(path string, policy func(string) string) ([]string, error) {
+	if err := ValidateIdentifier(path); err != nil {
+		return nil, err
 	}
-	if e := validateAlias(alias); e != nil {
-		return "", e
-	}
-	if e := ValidateIdentifier(path); e != nil {
-		return "", e
-	}
-	var b strings.Builder
-	b.WriteString(alias)
+	var segments []string
 	for _, part := range strings.Split(path, ".") {
 		if strings.TrimSpace(part) == "" {
 			continue
@@ -94,9 +89,28 @@ func formatProperty(alias, path string, policy func(string) string) (string, err
 		if policy != nil {
 			part = policy(part)
 		}
-		if e := ValidateIdentifier(part); e != nil {
-			return "", fmt.Errorf("naming policy: %w", e)
+		if err := ValidateIdentifier(part); err != nil {
+			return nil, fmt.Errorf("naming policy: %w", err)
 		}
+		segments = append(segments, part)
+	}
+	return segments, nil
+}
+
+func formatProperty(alias, path string, policy func(string) string) (string, error) {
+	if alias == "" {
+		alias = "c"
+	}
+	if e := validateAlias(alias); e != nil {
+		return "", e
+	}
+	segments, err := PropertySegments(path, policy)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(alias)
+	for _, part := range segments {
 		b.WriteByte('[')
 		b.WriteString(jsonString(part))
 		b.WriteByte(']')

@@ -9,7 +9,7 @@ Gosmos separates query generation from execution. The builder validates SQL inpu
 | Operation | Fetch behavior | Missing result |
 |---|---|---|
 | `Galaxy.Get(ctx, id, pk)` | SDK point read | `ErrNotFound` |
-| `Orbit.List(ctx)` | Consume all service pages | Empty slice |
+| `Orbit.List(ctx)` | Consume results until exhaustion or a global TOP | Empty slice |
 | `Orbit.Get(ctx)` | Stop after first decoded item | `ErrNotFound` |
 | `Orbit.Paged(ctx, page)` | Read through empty pages to a non-empty page | Empty slice when exhausted |
 | `GenerateQuery()` | No network request | Returns statement or validation error |
@@ -29,9 +29,9 @@ _ = gravity
 
 For a two-level hierarchical key, supply both values in schema order: `InPartition("tenant-1", "APAC")`. A prefix is not a complete logical partition. Point reads take the same ordered components as a `[]string`.
 
-Gosmos derives the required width from partition-key tags. An untagged `PartitionKeyer` must declare it with `WithPartitionKeyCount`; otherwise explicit point and query keys fail before a request. A declared or tagged width is enforced exactly before the query is classified as single-partition.
+Gosmos derives the required width from partition-key tags. An untagged `PartitionKeyer` must declare it with `WithPartitionKeyCount`; otherwise explicit point and query keys fail before a request. A declared or tagged width is enforced exactly before the query is classified as single-partition. An explicit `InPartition` call with zero components fails before execution.
 
-Without a key, the SDK gateway handles eligible simple shapes. `WithCrossPartition(false)` disables that path entirely. The [shape matrix](CROSS_PARTITION.md) describes which queries require a key.
+Without a key, the SDK gateway handles eligible simple shapes. [Scatter-gather](SCATTER_GATHER.md) uses explicit complete keys, and [configured backends](EXECUTION_BACKENDS.md) can support other scopes. `WithCrossPartition(false)` enforces complete single-key execution.
 
 `GenerateQuery` does not enforce that matrix: it can return SQL for a shape that execution would reject without a partition key.
 
@@ -67,7 +67,7 @@ Page size accepts 1 through 1,000 and maps to the SDK's page-size hint. It is no
 
 `GROUP BY` is the exception: paged execution consumes the available pages for the grouped query instead of stopping at the first non-empty page. Do not use grouped paging as an ordinary page-size boundary.
 
-Tokens are opaque SDK values, not Gosmos cursors. Gosmos does not encode sort positions or merge partition-range tokens.
+Tokens are opaque values owned by the backend that issued them. Keep the backend, consistency, query parameters, and scope stable between calls. Scatter-gather rejects `Paged` before opening a pager.
 
 ## Single-result queries
 
@@ -82,14 +82,14 @@ _ = order
 _ = gravity
 ```
 
-Query-based `Get` requests one item per service page and reads past empty pages. It stops at the first decoded item. Its SQL shape depends on whether a structured projection is present:
+Query-based `Get` requests one item per service page and reads past empty pages. For the default v1 path, its SQL shape depends on whether a structured projection is present:
 
 - **Without `Project`:** filters and selected columns remain; TOP becomes 1, while distinct, aggregate, join, sorting, grouping, and hints are cleared.
 - **With `Project`:** the full configured query shape and hints remain; an explicit TOP is retained, otherwise TOP 1 is added.
 
 Consequently, `OrderBy(...).Get(ctx)` without `Project` does not mean “the first item in that sort order.” For an ordered entity result, execute `Top(1).List(ctx)` and handle an empty result. For an ordered projected result, use `Project` with `GetAs`.
 
-All query-based Get paths contain TOP and require a complete partition key. For a known document ID, prefer the point-read API.
+Default v1 Get requires a complete key. Explicit scatter-gather and alternate-backend Get keep the configured query shape and request TOP 1, so a supported order controls the result. For a known document ID, prefer the point-read API.
 
 ## Select read consistency
 
@@ -161,7 +161,7 @@ _ = gravity
 | `MaxBufferedItemCount` | Nonnegative compatibility setting; no execution effect |
 | `EnableOptimisticDirectExecution` | Compatibility setting; no execution effect |
 
-Strategy labels are validation/compatibility hints. They do not override partition-key-based scope selection or switch the SDK's transport. `SinglePartition` adds a key requirement; `Gateway` does not remove an existing key. Bulk transaction concurrency is separate and fixed at four partition workers.
+The table describes the default v1 path. Explicit scopes require `Auto`. Scatter-gather uses the separately configured partition and buffering caps and rejects explicit compatibility hints it cannot apply. An alternate executor validates its complete request, including hints. Bulk transaction concurrency is independent and defaults to four partition workers.
 
 `Paged` and nonzero `Hints` cannot be combined. Use `query.Page.Size` for the page-size hint in a paged call. For unpaged `List`, `MaxItemCount` affects individual service pages rather than total results; use TOP to limit the query result count.
 

@@ -26,7 +26,7 @@ Both capacity and TTL must be positive. The cache belongs to that repository ins
 | `Paged` / `PagedAs` | No |
 | Any read with explicit consistency | No |
 
-Entries contain serialized data. Cache reads deserialize independent values rather than returning a shared mutable object. Point-read cache hits retain the cached ETag and return zero RU. Query-based hits also return zero RU.
+Entries contain serialized data. Cache reads deserialize independent values. Point-read cache hits retain the cached ETag and return zero RU. Query-based hits also return zero RU. Scatter-gather and alternate executors bypass the document cache, so their results and authorization contexts never share a cache entry with v1 reads.
 
 Keys are hashes of operation inputs. Single-result query keys distinguish the normalized SQL, bindings, partition key, and result type; changing projection or parameter values does not reuse an unrelated result.
 
@@ -125,7 +125,7 @@ Recommendation rules:
 | Hint preference | Lower average RU, then higher success rate |
 | Strategy preference | Higher success rate, then lower average RU |
 
-Insufficient history returns an empty recommendation without an error. Recommendations are advisory. They do not modify an existing query or bypass partition restrictions.
+Insufficient history returns an empty recommendation without an error. Recommendations are advisory by default. To opt in, configure `WithTuner(storage)` and `WithAutomaticTuning(maxPageSize)`. Gosmos applies only a measured page-size hint to a v1 `List` with no explicit hints. Candidates require ten successful samples on the same v1 strategy and three for the candidate size. The applied size is capped by `maxPageSize`. Automatically tuned runs use a separate statistics hash so they do not reinforce their own recommendations. The caller's scope and consistency still apply, and a tuning lookup error is reported through `Gravity.StatisticsError`.
 
 Use the effective fields when constructing `gosmos.Hints` for a new query. Buffer/concurrency compatibility fields have no query-execution effect; a suggested single-partition strategy still requires a partition key.
 
@@ -151,7 +151,7 @@ Call `Defaults` explicitly with an application-chosen kind. Gosmos does not auto
 | Storage | Setup | Retention | Suitable use |
 |---|---|---|---|
 | `tuner.NewMemory()` | No filesystem | Latest 1,000 records per store | Process-local observations |
-| `tuner.NewFile(path)` | Existing writable parent directory | Latest 1,000 records per file | Small persistent history, one process per file |
+| `tuner.NewFile(path)` | Existing protected directory on Unix or Windows | Latest 1,000 records, up to 4 MiB | Small persistent history, one process per file |
 | `tuner/sqlite.Open(path)` | Separate module and driver | Latest 10,000 records per database (`sqlite.MaxSamples`) | SQLite-backed history |
 
 All stores implement `Record(context.Context, Sample)` and `Samples(context.Context, hash, since)`.
@@ -176,9 +176,15 @@ if err != nil {
 _ = statistics
 ```
 
-Paths must be absolute and already clean. Existing files must be regular and owner-only; symlinks at the file path are rejected by construction-time checks. The parent directory must exist. Parent-directory symlinks are resolved at construction, and the store keeps using that resolved location if a symlink later changes.
+Paths must be absolute and already clean. On Unix, the resolved parent must exist, belong to the current user, and allow writes only by that user. Both stores check each configured directory entry and each symlink target. A sticky shared directory such as `/tmp` is accepted only for entries owned by the current user or root. On macOS, the stores also reject extended ACL grants that allow protected entries to be modified or statistics files to be read.
 
-Each record write reads the current history, keeps the newest 1,000 records, writes an owner-only temporary file, and renames it into place without `fsync`; a crash can leave a truncated file, which is recovered as described below and can discard the entire retained history, not only recent samples. Access is serialized per file within the process, including aliases of the same file such as hard links or differently cased names on case-insensitive filesystems, and a caller waiting for that lock stops when its context ends. Separate processes do not share that lock, so use one writer process per file.
+On Windows, use a drive-letter path through directories without junctions or other reparse points. The stores check the Windows ACLs along that path and on opened files. The current user, local administrators, SYSTEM, and Windows TrustedInstaller are trusted. A private folder under the user's cache directory is suitable when it inherits private permissions. Filesystems that cannot supply the required ownership or ACL checks can use the memory store.
+
+The JSON store resolves permitted parent-directory symlinks once. [`File.lock`](../tuner/file.go) closes its lookup handle before waiting so each queued caller does not consume a directory descriptor. It reopens and verifies the resolved directory's identity after acquiring the lock. Reads reject symlink entries and verify the identity and access rules of the opened regular file. [The Unix read flags](../tuner/file_unix.go) use nonblocking open so a special file substituted before that verification cannot stall the reader.
+
+Each record write reads the current history, keeps the newest 1,000 records, and replaces the file through a private temporary file and rename. The store rejects reads or writes over 4 MiB and preserves the existing history on that error. [`File.Record`](../tuner/file.go) omits `fsync` because the history is advisory, so a crash can leave a truncated file.
+
+[`lockStatisticsFile`](../tuner/file.go) serializes callers within a process by file identity or case-insensitive path. Identity groups existing aliases such as hard links and filesystem normalization variants. Path matching also coordinates writes before the file exists. Entries are removed when the last holder or waiter leaves. A waiting caller stops when its context ends. Use one writer process per file.
 
 If a file contains invalid JSON, storage moves it aside under `.gosmos-corrupt-*` and starts with empty history. Recovery preserves the old bytes for inspection instead of overwriting them; Gosmos never deletes these backups, so repeated corruption accumulates them and the application should prune them. Storage methods can return filesystem errors if backup or replacement fails.
 
@@ -215,9 +221,19 @@ if err != nil {
 _ = orders
 ```
 
-Close the store after the repositories using it have finished. The database uses an owner-only regular file, creates its sample table if needed, and serializes access through one database connection. On Unix, the resolved parent must be owned by the current user and must not be group- or world-writable. Every directory entry leading to it must be protected by the current user or root; a sticky shared directory such as `/tmp` is accepted only for entries owned by the current user or root. Secure parent-directory symlinks remain supported.
+Close the store after the repositories using it have finished. It uses the same directory and file access rules as the JSON store. The database creates its sample table if needed and serializes access through one database connection.
 
-Construction keeps the resolved directory and database file open, establishes the SQLite connection, and verifies that SQLite's live main database is the same regular, owner-only file before creating the schema. Paths are literal filesystem names, including characters such as `?`, `#`, and `%`; they cannot supply SQLite connection options. A replaceable directory entry, a final-component symlink, an ownership or permission mismatch, or a live database identity mismatch fails construction before schema statements run. Each write inserts the sample and prunes older rows in one transaction; there is no background batch queue or application-level retry loop.
+Construction keeps the resolved directory and database file open, establishes the SQLite connection, and verifies the identity and access rules of SQLite's live main database before creating the schema. [`sqlite.Open`](../tuner/sqlite/storage.go) escapes the filename in a `file:` URI so the driver treats characters such as `#` and `%` as part of the filename. A replaceable directory entry, a final-component symlink, an ownership or permission mismatch, or a live database identity mismatch fails construction before schema statements run.
+
+[`Storage.Record`](../tuner/sqlite/storage.go) inserts and prunes in one transaction so cancellation cannot leave an unpruned insert. The store deletes only the oldest rows, so its rowids increase with each append. It prunes through the latest inserted rowid minus the retention limit. There is no background batch queue or application-level retry loop.
+
+### Access-check implementation
+
+The Unix [`ResolveDirectory`](../internal/securepath/directory_unix.go) walks relative symlink targets in component order. Resolving links before processing `..` preserves filesystem traversal semantics.
+
+The macOS [`checkACL`](../internal/securepath/acl_darwin.go) uses Darwin's extended-security attribute. After the response length and returned attribute set, an attribute reference points to an XNU `kauth_filesec` with a magic value, two UUIDs, an entry count, and flags. Each entry contains a UUID, flags, and rights. The syscall receives the exact size of a buffer that fits the kernel limit of 128 entries. The path form uses no-follow mode, and the file form checks the opened descriptor. The parser bounds-checks the reference and entry count before inspecting any entry. For private statistics files, the read mask covers both read-data and generic-read grants.
+
+Windows [`checkDirectoryACL`](../internal/securepath/directory_windows.go) distinguishes permission to create a new sibling directory from permission to remove or replace an existing entry. It checks inherited file grants on the private storage directory as well. [`checkWindowsACL`](../internal/securepath/directory_windows.go) reads the trustee SID at the native `ACCESS_ALLOWED_ACE.SidStart` field. [`trustedWindowsSID`](../internal/securepath/directory_windows.go) recognizes the TrustedInstaller service SID because Windows Resource Protection uses it to own system paths.
 
 Storage uses a `samples` table containing hash, timestamp, and JSON sample value, indexed by hash and timestamp. Storage keeps the newest `sqlite.MaxSamples` rows across all query hashes; the application owns the database lifecycle.
 
