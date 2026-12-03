@@ -19,11 +19,11 @@ func (b *builder) rankExpr(r ranked) (string, error) {
 		return "", e
 	}
 	if r.c.op() == VectorDistance {
-		return "VectorDistance(" + p + ", @" + r.name + ")", nil
+		return "VectorDistance(" + p + ", " + r.name + ")", nil
 	}
 	var params []string
 	for i := range r.c.Value.([]string) {
-		params = append(params, "@"+r.name+"_ft"+strconv.Itoa(i))
+		params = append(params, r.name+"_ft"+strconv.Itoa(i))
 	}
 	return "FullTextScore(" + p + ", " + strings.Join(params, ", ") + ")", nil
 }

@@ -6,9 +6,12 @@ import (
 	"time"
 )
 
+const memoryCapacity = 1000
+
 type Memory struct {
 	mu      sync.Mutex
 	samples []Sample
+	next    int // Oldest sample once the buffer is full.
 }
 
 func NewMemory() *Memory { return &Memory{} }
@@ -22,9 +25,11 @@ func (m *Memory) Record(ctx context.Context, s Sample) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.samples = append(m.samples, s)
-	if len(m.samples) > 1000 {
-		m.samples = append([]Sample(nil), m.samples[len(m.samples)-1000:]...)
+	if len(m.samples) < memoryCapacity {
+		m.samples = append(m.samples, s)
+	} else {
+		m.samples[m.next] = s
+		m.next = (m.next + 1) % memoryCapacity
 	}
 	return nil
 }
@@ -35,5 +40,6 @@ func (m *Memory) Samples(ctx context.Context, hash string, since time.Time) ([]S
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return filter(m.samples, hash, since), nil
+	out := appendFiltered([]Sample{}, m.samples[m.next:], hash, since)
+	return appendFiltered(out, m.samples[:m.next], hash, since), nil
 }

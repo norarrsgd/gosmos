@@ -58,7 +58,7 @@ func (b *builder) build() (string, error) {
 		}
 		b.groups = addUnique(b.groups, groupSet, p)
 	}
-	var filters []string
+	var filters strings.Builder
 	nextSuffix := map[string]int{}
 	index := 0
 	for _, cluster := range in.Clusters {
@@ -69,7 +69,7 @@ func (b *builder) build() (string, error) {
 		if len(cluster.Catalysts) == 0 {
 			return "", fmt.Errorf("cluster must contain catalysts")
 		}
-		var predicates []string
+		hasPredicate := false
 		for _, c := range cluster.Catalysts {
 			if e := c.validate(); e != nil {
 				return "", e
@@ -88,10 +88,10 @@ func (b *builder) build() (string, error) {
 				}
 				if c.op() == FTScore {
 					for i, term := range value.([]string) {
-						b.params = append(b.params, Param{Name: "@" + name + "_ft" + strconv.Itoa(i), Value: term})
+						b.params = append(b.params, Param{Name: name + "_ft" + strconv.Itoa(i), Value: term})
 					}
 				} else {
-					b.params = append(b.params, Param{Name: "@" + name, Value: value})
+					b.params = append(b.params, Param{Name: name, Value: value})
 				}
 			}
 			if c.rank() {
@@ -110,18 +110,24 @@ func (b *builder) build() (string, error) {
 			if e != nil {
 				return "", e
 			}
-			if len(predicates) > 0 {
+			switch {
+			case hasPredicate:
 				w, _ := where(c.Where)
-				expr = w + " " + expr
+				filters.WriteByte(' ')
+				filters.WriteString(w)
+				filters.WriteByte(' ')
+			case filters.Len() == 0:
+				filters.WriteString(" WHERE (")
+			default:
+				filters.WriteByte(' ')
+				filters.WriteString(join)
+				filters.WriteString(" (")
 			}
-			predicates = append(predicates, expr)
+			filters.WriteString(expr)
+			hasPredicate = true
 		}
-		if len(predicates) > 0 {
-			expr := "(" + strings.Join(predicates, " ") + ")"
-			if len(filters) > 0 {
-				expr = join + " " + expr
-			}
-			filters = append(filters, expr)
+		if hasPredicate {
+			filters.WriteByte(')')
 		}
 	}
 	var cols []string
@@ -133,9 +139,8 @@ func (b *builder) build() (string, error) {
 		}
 		cols = append(cols, expr)
 		b.scalars = append(b.scalars, expr)
-		parts := strings.Split(path, ".")
 		last := ""
-		for _, p := range parts {
+		for p := range strings.SplitSeq(path, ".") {
 			if strings.TrimSpace(p) != "" {
 				last = p
 			}
@@ -294,10 +299,7 @@ func (b *builder) build() (string, error) {
 	} else {
 		b.shape.Distinct = false
 	}
-	text := "SELECT " + prefix + strings.Join(cols, ", ") + " FROM c" + joinText
-	if len(filters) > 0 {
-		text += " WHERE " + strings.Join(filters, " ")
-	}
+	text := "SELECT " + prefix + strings.Join(cols, ", ") + " FROM c" + joinText + filters.String()
 	order, e := b.order()
 	if e != nil {
 		return "", e

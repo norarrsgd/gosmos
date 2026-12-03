@@ -220,7 +220,7 @@ func (f *File) Samples(ctx context.Context, hash string, since time.Time) ([]Sam
 	}
 	defer unlock()
 	rows, err := f.read(root)
-	return filter(rows, hash, since), err
+	return appendFiltered([]Sample{}, rows, hash, since), err
 }
 
 func (f *File) Record(ctx context.Context, s Sample) error {

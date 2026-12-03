@@ -12,7 +12,7 @@ var reserved = map[string]bool{"AND": true, "AS": true, "ASC": true, "BETWEEN": 
 
 // ValidateIdentifier checks a source property path before bracket formatting.
 func ValidateIdentifier(id string) error {
-	if strings.TrimSpace(strings.ReplaceAll(id, ".", "")) == "" {
+	if strings.TrimFunc(id, func(r rune) bool { return r == '.' || unicode.IsSpace(r) }) == "" {
 		return fmt.Errorf("identifier must contain a property name")
 	}
 	if utf8.RuneCountInString(id) > 255 || !utf8.ValidString(id) {
@@ -44,6 +44,11 @@ func validateAlias(alias string) error {
 }
 func jsonString(s string) string {
 	var b strings.Builder
+	writeJSONString(&b, s)
+	return b.String()
+}
+
+func writeJSONString(b *strings.Builder, s string) {
 	b.WriteByte('"')
 	for _, r := range s {
 		switch r {
@@ -62,7 +67,7 @@ func jsonString(s string) string {
 		default:
 			if r < 32 || r > 126 || strings.ContainsRune("\"'&+<>`", r) {
 				for _, unit := range utf16.Encode([]rune{r}) {
-					fmt.Fprintf(&b, `\u%04X`, unit)
+					fmt.Fprintf(b, `\u%04X`, unit)
 				}
 			} else {
 				b.WriteRune(r)
@@ -70,7 +75,6 @@ func jsonString(s string) string {
 		}
 	}
 	b.WriteByte('"')
-	return b.String()
 }
 
 // FormatProperty validates and bracket-formats a source path without a naming policy.
@@ -82,7 +86,7 @@ func PropertySegments(path string, policy func(string) string) ([]string, error)
 		return nil, err
 	}
 	var segments []string
-	for _, part := range strings.Split(path, ".") {
+	for part := range strings.SplitSeq(path, ".") {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
@@ -109,10 +113,11 @@ func formatProperty(alias, path string, policy func(string) string) (string, err
 		return "", err
 	}
 	var b strings.Builder
+	b.Grow(len(alias) + len(path) + 4*len(segments))
 	b.WriteString(alias)
 	for _, part := range segments {
 		b.WriteByte('[')
-		b.WriteString(jsonString(part))
+		writeJSONString(&b, part)
 		b.WriteByte(']')
 	}
 	return b.String(), nil

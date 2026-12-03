@@ -9,21 +9,22 @@ import (
 // Normalize replaces parameters outside quoted literals and property names with
 // @p0, @p1, ... in first-occurrence order, returning their original unique names.
 func Normalize(sql string) (string, []string) {
+	if !strings.Contains(sql, "@") {
+		return sql, nil
+	}
 	var b strings.Builder
 	var names []string
 	indices := map[string]int{}
 	var quote byte
+	start := 0
 	for i := 0; i < len(sql); i++ {
 		c := sql[i]
 		if quote != 0 {
-			b.WriteByte(c)
 			if c == '\\' && i+1 < len(sql) {
 				i++
-				b.WriteByte(sql[i])
 			} else if c == quote {
 				if i+1 < len(sql) && sql[i+1] == quote {
 					i++
-					b.WriteByte(sql[i])
 				} else {
 					quote = 0
 				}
@@ -45,12 +46,17 @@ func Normalize(sql string) (string, []string) {
 					indices[name] = index
 					names = append(names, name)
 				}
-				b.WriteString("@p" + strconv.Itoa(index))
+				b.WriteString(sql[start:i])
+				b.WriteString("@p")
+				b.WriteString(strconv.Itoa(index))
+				start = end
 				i = end - 1
-				continue
 			}
 		}
-		b.WriteByte(c)
 	}
+	if start == 0 {
+		return sql, nil
+	}
+	b.WriteString(sql[start:])
 	return b.String(), names
 }

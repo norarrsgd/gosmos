@@ -145,12 +145,17 @@ func (g *Galaxy[T]) Get(ctx context.Context, id string, pk []string, options ...
 	if err != nil {
 		return zero, Gravity{}, g.failure("get", err)
 	}
-	cacheInput, _ := json.Marshal([]any{id, pk})
-	cacheKey := fmt.Sprintf("%x", sha256.Sum256(cacheInput))
+	var cacheKey string
 	var cacheVersion uint64
-	if level == nil && g.options.cache != nil {
-		cacheVersion = g.options.cache.Version()
-		if b, ok := g.options.cache.Get(cacheKey); ok {
+	pointCache := g.options.cache
+	if level != nil {
+		pointCache = nil
+	}
+	if pointCache != nil {
+		cacheInput, _ := json.Marshal([]any{id, pk})
+		cacheKey = fmt.Sprintf("%x", sha256.Sum256(cacheInput))
+		cacheVersion = pointCache.Version()
+		if b, ok := pointCache.Get(cacheKey); ok {
 			var cached struct {
 				Item T
 				ETag string
@@ -158,7 +163,7 @@ func (g *Galaxy[T]) Get(ctx context.Context, id string, pk []string, options ...
 			if json.Unmarshal(b, &cached) == nil {
 				return cached.Item, Gravity{ETag: cached.ETag}, nil
 			}
-			g.options.cache.Delete(cacheKey)
+			pointCache.Delete(cacheKey)
 		}
 	}
 	response, err := g.container.ReadItem(ctx, key, id, &azcosmos.ItemOptions{ConsistencyLevel: level})
@@ -172,13 +177,13 @@ func (g *Galaxy[T]) Get(ctx context.Context, id string, pk []string, options ...
 	if reflect.ValueOf(item).Kind() == reflect.Pointer && reflect.ValueOf(item).IsNil() {
 		return zero, gravity(response), g.failure("get", validation("service returned a null document"))
 	}
-	if level == nil && g.options.cache != nil {
+	if pointCache != nil {
 		b, marshalErr := json.Marshal(struct {
 			Item T
 			ETag string
 		}{item, string(response.ETag)})
 		if marshalErr == nil {
-			g.options.cache.PutIfVersion(cacheKey, b, cacheVersion)
+			pointCache.PutIfVersion(cacheKey, b, cacheVersion)
 		}
 	}
 	return item, gravity(response), nil

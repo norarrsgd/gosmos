@@ -25,6 +25,58 @@ func TestStorageAndRecommendations(t *testing.T) {
 	}
 }
 
+func BenchmarkMemoryRecordAtCapacity(b *testing.B) {
+	store := NewMemory()
+	sample := Sample{Hash: "q", Timestamp: time.Now()}
+	ctx := b.Context()
+	for range 1000 {
+		if err := store.Record(ctx, sample); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := store.Record(ctx, sample); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestMemoryKeepsNewestSamplesInRecordOrder(t *testing.T) {
+	store := NewMemory()
+	ctx := t.Context()
+	since := time.Unix(100, 0)
+	for i := range 2003 {
+		sample := Sample{Hash: "q", Timestamp: since, Count: i}
+		if i == 1004 {
+			sample.Hash = "other"
+		}
+		if i == 1005 {
+			sample.Timestamp = since.Add(-time.Second)
+		}
+		if err := store.Record(ctx, sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := store.Samples(ctx, "q", since)
+	if err != nil || len(rows) != 998 {
+		t.Fatalf("got %d samples, error %v", len(rows), err)
+	}
+	if rows[0].Count != 1003 {
+		t.Fatalf("first retained sample = %d, want 1003", rows[0].Count)
+	}
+	for i, row := range rows[1:] {
+		if row.Count != 1006+i {
+			t.Fatalf("sample %d = %d, want %d", i+1, row.Count, 1006+i)
+		}
+	}
+	rows[0].Count = -1
+	rows, err = store.Samples(ctx, "q", since)
+	if err != nil || len(rows) == 0 || rows[0].Count != 1003 {
+		t.Fatalf("sample snapshot mutated storage: samples=%d error=%v", len(rows), err)
+	}
+}
+
 func requireProtectedStatisticsFiles(t *testing.T) {
 	t.Helper()
 	if !protectedStatisticsFilesSupported {

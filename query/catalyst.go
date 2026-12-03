@@ -2,10 +2,12 @@ package query
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -151,14 +153,18 @@ func where(w Where) (string, error) {
 func parameterName(c Catalyst, index int) string {
 	id := c.ID
 	if id == "" {
-		id = fmt.Sprint(index)
+		id = strconv.Itoa(index)
 	}
-	b, _ := json.Marshal([]string{c.Column, id})
-	return fmt.Sprintf("p_%x", sha256.Sum256(b))
+	b, _ := json.Marshal([2]string{c.Column, id})
+	sum := sha256.Sum256(b)
+	var name [3 + sha256.Size*2]byte
+	copy(name[:], "@p_")
+	hex.Encode(name[3:], sum[:])
+	return string(name[:])
 }
-func (b *builder) operand(o *Operand, name string) (string, error) {
+func (b *builder) operand(o *Operand, param string) (string, error) {
 	if o.Kind == ParameterOperand {
-		return "@" + name, nil
+		return param, nil
 	}
 	p, e := b.property(o.Alias, o.Path)
 	if o.Kind == ArrayLengthOperand {
@@ -166,13 +172,13 @@ func (b *builder) operand(o *Operand, name string) (string, error) {
 	}
 	return p, e
 }
-func (b *builder) predicate(c Catalyst, name string) (string, error) {
+func (b *builder) predicate(c Catalyst, param string) (string, error) {
 	if c.Left != nil {
-		left, e := b.operand(c.Left, name)
+		left, e := b.operand(c.Left, param)
 		if e != nil {
 			return "", e
 		}
-		right, e := b.operand(c.Right, name)
+		right, e := b.operand(c.Right, param)
 		return left + " " + operators[c.op()] + " " + right, e
 	}
 	p, e := b.property(c.Alias, c.Column)
@@ -180,7 +186,6 @@ func (b *builder) predicate(c Catalyst, name string) (string, error) {
 		return "", e
 	}
 	op := operators[c.op()]
-	param := "@" + name
 	switch c.op() {
 	case In, NotIn:
 		suffix := ""

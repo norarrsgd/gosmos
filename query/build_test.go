@@ -88,6 +88,26 @@ func TestNormalize(t *testing.T) {
 	if n != `SELECT "@a", '@b''@c', "x\"@d" FROM c WHERE c["@e"] = @p0 AND @p0 = @p1` || !reflect.DeepEqual(names, []string{"@abc", "@other"}) {
 		t.Fatalf("%s %v", n, names)
 	}
+	for _, text := range []string{`SELECT * FROM c`, `SELECT c["@name"], '@a''@b', @ FROM c`} {
+		if normalized, names := Normalize(text); normalized != text || names != nil {
+			t.Fatalf("Normalize(%q) = %q, %v", text, normalized, names)
+		}
+	}
+}
+
+func TestBuildParameterNamesWithEscapedID(t *testing.T) {
+	_, statement := sql(t, Input{Clusters: []Cluster{{Catalysts: []Catalyst{
+		{Column: "data.score", Value: 1},
+		{Column: "data.score", ID: "<id>", Operator: Defined},
+		{Column: "data.score", ID: "<id>", Value: 2},
+	}}}})
+	want := []Param{
+		{Name: "@p_8e6fa4ad746faaa11bf026147316e9cc130f922ebcbbf9467fc5dcbab4331682", Value: 1},
+		{Name: "@p_4d8bc284e00c4fbbec4f2ac09639dc4883c37361775675fd07ec05cd65a86a78_1", Value: 2},
+	}
+	if !reflect.DeepEqual(statement.Params, want) {
+		t.Fatalf("bindings = %v, want %v", statement.Params, want)
+	}
 }
 func TestValidation(t *testing.T) {
 	bad := []Input{
@@ -116,5 +136,47 @@ func TestValidation(t *testing.T) {
 		if ValidateIdentifier(id) == nil {
 			t.Errorf("accepted %q", id)
 		}
+	}
+}
+
+func BenchmarkBuild(b *testing.B) {
+	catalysts := make([]Catalyst, 32)
+	for i := range catalysts {
+		catalysts[i] = Catalyst{Column: "data.score", Value: i, Operator: Gte}
+	}
+	for _, test := range []struct {
+		name  string
+		input Input
+	}{
+		{name: "SelectAll"},
+		{name: "Filtered", input: Input{
+			Columns:  ColumnOptions{Names: []string{"id", "data.score"}},
+			Clusters: []Cluster{{Catalysts: catalysts[:2]}},
+			Sorting:  []Sorting{{Column: "data.score", Direction: Desc}},
+		}},
+		{name: "ManyPredicates", input: Input{Clusters: []Cluster{{Catalysts: catalysts}}}},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Build(test.input); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkNormalize(b *testing.B) {
+	for _, test := range []struct{ name, sql string }{
+		{name: "SelectAll", sql: "SELECT * FROM c"},
+		{name: "Filtered", sql: `SELECT c["data"]["@score"] FROM c WHERE c["id"] = @p_35e16563db28ecbcc5f1803d97f9b99fbbe1ee12c42f723bf7883c36d910ee9f AND c["other"] = @p_35e16563db28ecbcc5f1803d97f9b99fbbe1ee12c42f723bf7883c36d910ee9f`},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				Normalize(test.sql)
+			}
+		})
 	}
 }

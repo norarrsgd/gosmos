@@ -101,7 +101,7 @@ All paths in this section are under `query/`.
 
 Values belong in bindings, not interpolated SQL. Source identifiers are validated before bracket formatting, including after naming-policy transformation. New identifier-bearing inputs must use those checks; new predicates and projections must keep shape flags accurate so execution policy cannot be bypassed.
 
-Parameter names are opaque and distinguish predicate occurrences, even when values match. Use the bindings returned with the statement. `Normalize` replaces parameters outside quoted text in first-occurrence order, preserves repeated references, and returns the original unique names. Do not replace it with a regular-expression substitution.
+Parameter names are opaque and distinguish predicate occurrences, even when values match. Use the bindings returned with the statement. SQL rendering reuses each predicate's parameter name in its binding and expression and writes filter groups into one buffer. `Normalize` replaces parameters outside quoted text in first-occurrence order, preserves repeated references, and returns the original unique names. It copies spans only when a parameter is replaced and returns the original string when there are no replacements. Do not replace it with a regular-expression substitution.
 
 Generation preflights at most 1,024 combined structural nodes, 64 KiB of metadata, and 1,024 parameters before rendering or hashing predicate IDs. Ordered deduplication uses membership maps; repeated binding identities use per-base suffix counters. Final SQL is limited to 256 KiB. Full-text arrays have at most 64 terms per predicate, 1,024 bytes per term, and 64 KiB total term bytes across a query. These are local library budgets, not Cosmos service limits; arbitrary ordinary parameter values still need application limits.
 
@@ -160,6 +160,8 @@ Batch results keep service outcomes separate from local response decoding. `Comm
 
 `WithCache` enables repository-local caching for point reads and single-result queries. Lists, paged results, and SQL generation are uncached. Entries store copied JSON bytes; reads decode new values rather than sharing mutable documents.
 
+Point reads derive cache keys only when the cache is enabled and the read has no explicit consistency level.
+
 `internal/cache/cache.go` uses a mutex, map, and FIFO list. Reads do not refresh TTL or promote entries. Replacement removes and reinserts an entry with a new expiry. Capacity bounds both entries and eviction metadata; there is no background refresh.
 
 Mutating requests clear the repository cache conservatively, including uncertain transport outcomes. Generation checks prevent an older in-flight read from repopulating after invalidation. Other repositories, clients, and processes do not notify this cache; external changes remain subject to TTL.
@@ -172,7 +174,7 @@ Mutating requests clear the repository cache conservatively, including uncertain
 
 Storage implementations share the contract in `tuner/storage.go`:
 
-- `memory.go`: latest 1,000 records per store.
+- `memory.go`: latest 1,000 records per store in a circular buffer. At capacity, each write overwrites the oldest sample in place. Reads copy matching samples in record order, including after wraparound.
 - `file.go`: latest 1,000 records, up to 4 MiB, per JSON file. `internal/securepath` validates Unix ownership and modes, macOS extended ACLs, and Windows DACLs before accepting a directory or using an opened file. Windows paths use drive letters and reject directory reparse points. Context-aware locks serialize file aliases within one process and remove idle entries. Waiting calls release their directory handles and reopen the verified parent after acquiring the lock. Reads verify open-file identity and bound bytes before decoding. Use one writer process per file.
 - File writes use an owner-only temporary file and rename without `fsync`. Corrupt JSON moves to `.gosmos-corrupt-*` and history restarts empty. Backups are not pruned automatically; crash recovery can discard retained statistics.
 - `sqlite/storage.go`: optional pure-Go SQLite adapter, one connection, transactional insert/prune, and latest 10,000 rows across hashes. It shares the JSON store's access checks through `internal/securepath`. Construction retains the resolved directory and database handles and verifies the identity and access rules of SQLite's live main database before schema initialization. The driver receives an escaped `file:` URI so filename characters cannot become connection options or redirect the database. There is no background batching or application retry loop. The caller owns `Close` after repository use finishes.
@@ -204,6 +206,14 @@ Add tests beside the package that owns the behavior:
 - `tools/UniverseCorpusExporter.Tests`: optional .NET 10 console regression checks, run with `dotnet run --project tools/UniverseCorpusExporter.Tests`. Links the exporter's `FixtureOutput.cs` without Universe or third-party test packages. The exporter writes exclusively into a private user-temporary staging directory and publishes by directory move to a nonexistent output. Output and staging must share a filesystem, and their parents must be trusted. See its README for permissions and failure behavior; normal Go checks remain independent of .NET.
 
 Fake-container tests prove library behavior; they do not prove Cosmos feature availability or deployed indexing policies.
+
+Run the local performance benchmarks for SQL generation, normalization, point reads, scatter-gather, and full in-memory history:
+
+```sh
+go test ./query ./internal/repository ./tuner -run '^$' -bench 'Benchmark(Build|Normalize|PointRead|Scatter|MemoryRecordAtCapacity)' -benchmem
+```
+
+Repository benchmarks use fake transport. The ordered scatter fixture scans its synthetic partition map on each pager fetch, so the larger cases include fixture lookup cost.
 
 ## Examples and documentation
 

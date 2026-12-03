@@ -39,8 +39,7 @@ func validate(s Sample) error {
 	return nil
 }
 
-func filter(rows []Sample, hash string, since time.Time) []Sample {
-	out := []Sample{}
+func appendFiltered(out, rows []Sample, hash string, since time.Time) []Sample {
 	for _, s := range rows {
 		if s.Hash == hash && !s.Timestamp.Before(since) {
 			out = append(out, s)
