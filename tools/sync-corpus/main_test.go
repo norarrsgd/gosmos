@@ -44,9 +44,19 @@ func TestSyncSourceFileLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := os.ReadFile(filepath.Join(dst, "case.json"))
+			path := filepath.Join(dst, "case.json")
+			got, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(got, data) {
 				t.Fatalf("imported bytes differ: got %d bytes, %v", len(got), err)
+			}
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode := info.Mode().Perm(); mode&0077 != 0 {
+					t.Fatalf("imported file mode %04o grants group or other access", mode)
+				}
 			}
 		})
 	}
