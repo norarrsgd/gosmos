@@ -3,8 +3,20 @@ package repository
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestPartitionKeyComponentByteLimit(t *testing.T) {
+	m := entityMetadata{componentCount: 2}
+	key := strings.Repeat("é", 1024)
+	if _, err := m.explicitKey([]string{"tenant", key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.explicitKey([]string{"tenant", key + "x"}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("oversized component: %v", err)
+	}
+}
 
 func TestPartitionMetadata(t *testing.T) {
 	cases := []struct {

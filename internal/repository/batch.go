@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +14,11 @@ import (
 )
 
 const (
-	batchMaxBytes     = 2 * 1024 * 1024
-	bulkMaxOperations = 10_000
-	bulkMaxBytes      = 64 * 1024 * 1024
+	batchMaxOperations  = 100
+	batchMaxBytes       = 2 * 1024 * 1024
+	bulkMaxOperations   = 10_000
+	bulkMaxBytes        = 64 * 1024 * 1024
+	bulkRoutingOverhead = 64 // Estimated bookkeeping per operation, in addition to the key bytes.
 )
 
 // BatchItemResult preserves the original operation order and separates service outcomes from local decoding.
@@ -48,7 +49,7 @@ func (r BatchResult[T]) rejected(err error) (BatchResult[T], error) {
 type batchOperation[T Entity] struct {
 	kind, id string
 	key      azcosmos.PartitionKey
-	groupKey string
+	groupKey partitionComponents
 	body     []byte
 	patch    azcosmos.PatchOperations
 	etag     *azcore.ETag
@@ -118,12 +119,17 @@ func (b *batchBuilder[T]) model(kind string, item T, options []WriteOption) {
 		b.err = err
 		return
 	}
+	operation := batchOperation[T]{kind: kind, key: key, item: copy}
+	if b.key == nil {
+		operation.groupKey = partitionIdentity(keyValues)
+	}
 	body, id, err := marshalEntity(copy)
 	if err != nil {
 		b.err = err
 		return
 	}
-	b.add(batchOperation[T]{kind: kind, id: id, key: key, groupKey: partitionIdentity(keyValues), body: body, item: copy}, options)
+	operation.body, operation.id = body, id
+	b.add(operation, options)
 }
 
 func (b *batchBuilder[T]) add(operation batchOperation[T], options []WriteOption) {
@@ -181,11 +187,18 @@ func (b *batchBuilder[T]) add(operation batchOperation[T], options []WriteOption
 		b.err = validation("batch operation exceeds 2 MiB")
 		return
 	}
-	if b.byteLimit > 0 && 1+b.estimatedBytes+operation.size > b.byteLimit {
+	admissionSize := operation.size
+	if b.key == nil {
+		admissionSize += bulkRoutingOverhead
+		for _, value := range operation.groupKey.values {
+			admissionSize += len(value)
+		}
+	}
+	if 1+b.estimatedBytes+admissionSize > b.byteLimit {
 		b.err = b.limitError()
 		return
 	}
-	b.estimatedBytes += operation.size
+	b.estimatedBytes += admissionSize
 	b.operations = append(b.operations, operation)
 }
 
@@ -204,7 +217,10 @@ func (b *batchBuilder[T]) point(kind, id string, pk []string, patch func(*Patch[
 			return
 		}
 	}
-	operation := batchOperation[T]{kind: kind, id: id, key: key, groupKey: partitionIdentity(pk)}
+	operation := batchOperation[T]{kind: kind, id: id, key: key}
+	if b.key == nil {
+		operation.groupKey = partitionIdentity(pk)
+	}
 	if kind == "patch" {
 		if patch == nil {
 			b.err = validation("patch callback is required")
@@ -225,7 +241,7 @@ func (b *batchBuilder[T]) canPrepare() bool {
 	if b.err != nil {
 		return false
 	}
-	if b.operationLimit > 0 && len(b.operations) >= b.operationLimit {
+	if len(b.operations) >= b.operationLimit || 1+b.estimatedBytes >= b.byteLimit {
 		b.err = b.limitError()
 		return false
 	}
@@ -233,16 +249,10 @@ func (b *batchBuilder[T]) canPrepare() bool {
 }
 
 func (b *batchBuilder[T]) limitError() error {
-	return validation("bulk batch exceeds %d operations or %d estimated bytes", b.operationLimit, b.byteLimit)
-}
-
-func partitionIdentity(values []string) string {
-	encoded := binary.AppendUvarint(nil, uint64(len(values)))
-	for _, value := range values {
-		encoded = binary.AppendUvarint(encoded, uint64(len(value)))
-		encoded = append(encoded, value...)
+	if b.key != nil {
+		return validation("atomic batch exceeds 100 operations or 2 MiB")
 	}
-	return string(encoded)
+	return validation("bulk batch exceeds %d operations or %d estimated bytes", b.operationLimit, b.byteLimit)
 }
 
 func (b *batchBuilder[T]) initial() (BatchResult[T], error) {

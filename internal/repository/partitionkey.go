@@ -185,11 +185,32 @@ func stringKey(values []string, expected int) (azcosmos.PartitionKey, error) {
 	if len(values) < 1 || len(values) > 3 || (expected > 0 && len(values) != expected) {
 		return key, validation("expected %d partition key components, received %d", expected, len(values))
 	}
+	if err := validateKeyComponents(values); err != nil {
+		return key, err
+	}
 	for _, v := range values {
-		if !utf8.ValidString(v) {
-			return azcosmos.NewPartitionKey(), validation("partition key components must be valid UTF-8")
-		}
 		key = key.AppendString(v)
 	}
 	return key, nil
+}
+
+func validateKeyComponents(key []string) error {
+	for _, component := range key {
+		if len(component) > 2048 || !utf8.ValidString(component) {
+			return validation("partition key must contain valid UTF-8 components of at most 2048 bytes")
+		}
+	}
+	return nil
+}
+
+// The count distinguishes a missing component from an empty string.
+type partitionComponents struct {
+	values [3]string
+	count  int
+}
+
+func partitionIdentity(values []string) partitionComponents {
+	id := partitionComponents{count: len(values)}
+	copy(id.values[:], values)
+	return id
 }

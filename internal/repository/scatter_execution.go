@@ -207,7 +207,7 @@ func (s *scatterRun) list(ctx context.Context) ([][]byte, error) {
 }
 
 func (o *Orbit[T]) scatterKeys() [][]string {
-	seen := make(map[string]bool, len(o.partitions))
+	seen := make(map[partitionComponents]bool, len(o.partitions))
 	keys := make([][]string, 0, len(o.partitions))
 	for _, key := range o.partitions {
 		id := partitionIdentity(key)

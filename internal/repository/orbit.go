@@ -59,7 +59,7 @@ func (o *Orbit[T]) AcrossPartitions(keys [][]string) *Orbit[T] {
 	}
 	o.partitions = make([][]string, len(keys))
 	for i, key := range keys {
-		if err := o.g.metadata.validateScatterKey(key); err != nil {
+		if _, err := o.g.metadata.explicitKey(key); err != nil {
 			o.err = err
 			return o
 		}
@@ -79,7 +79,7 @@ func (o *Orbit[T]) InPartitionPrefix(prefix ...string) *Orbit[T] {
 		o.err = validation("partition prefix requires a known hierarchical key and fewer components than its full key")
 		return o
 	}
-	if err := validateScopedComponents(prefix); err != nil {
+	if err := validateKeyComponents(prefix); err != nil {
 		o.err = err
 		return o
 	}

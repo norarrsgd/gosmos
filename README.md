@@ -99,8 +99,8 @@ Rejected shapes wrap `ErrUnsupportedCrossPartition` before a request is sent. Ve
 
 Other limits:
 
-- Logical partition keys contain one to three string components. Untagged `PartitionKeyer` entities declare their complete width with `WithPartitionKeyCount`. Hierarchical prefix queries require an explicitly configured backend.
-- `Atomic` is one same-partition transaction. `Bulk` may partially succeed across transaction chunks.
+- Logical partition keys contain one to three valid UTF-8 string components of up to 2,048 bytes each. Untagged `PartitionKeyer` entities declare their complete width with `WithPartitionKeyCount`. Hierarchical prefix queries require an explicitly configured backend.
+- `Atomic` admits operations into one same-partition transaction. `Bulk` includes routing data in its overall admission budget and may partially succeed across transaction chunks.
 - Grouped or aggregate queries cannot also request ordering or ranking.
 - Query generation enforces [complexity, projection, and full-text budgets](docs/DECLARATIVE_QUERY_SYNTAX.md#query-construction-budgets) before execution.
 - Explicit read consistency cannot strengthen the account's consistency setting.

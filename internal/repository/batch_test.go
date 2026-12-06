@@ -305,6 +305,22 @@ func TestPartitionIdentitySeparatesComponents(t *testing.T) {
 	if partitionIdentity([]string{"tenant", "region"}) != partitionIdentity([]string{"tenant", "region"}) {
 		t.Fatal("equal components produced distinct identities")
 	}
+	if partitionIdentity([]string{"tenant"}) == partitionIdentity([]string{"tenant", ""}) {
+		t.Fatal("missing component collided with an empty component")
+	}
+}
+
+func TestBulkAdmissionIncludesRoutingBytes(t *testing.T) {
+	g, _ := testGalaxy(t)
+	f := &chunkFake{}
+	g.container = f
+	b := g.Bulk()
+	b.builder.byteLimit = 256
+	key := []string{strings.Repeat("x", 128)}
+	result, err := b.Read("one", key).Read("two", key).Execute(t.Context())
+	if !errors.Is(err, ErrValidation) || len(result.Items) != 1 || len(f.sizes) != 0 {
+		t.Fatalf("items=%d calls=%v err=%v", len(result.Items), f.sizes, err)
+	}
 }
 func TestBatchFailuresAndSize(t *testing.T) {
 	g, _ := testGalaxy(t)
@@ -370,18 +386,26 @@ func TestPreflightErrorsMarkEveryIncludedItem(t *testing.T) {
 	})
 	t.Run("operation count", func(t *testing.T) {
 		b := g.Atomic("t")
-		for range 101 {
+		for range 100 {
 			b.Create(testEntity{Tenant: "t"})
 		}
+		b.Patch("extra", func(p *Patch[testEntity]) {
+			t.Error("patch callback ran after reaching the operation limit")
+			p.Set("tenant", "t")
+		})
 		result, err := b.Execute(context.Background())
-		assertRejected(t, result, err, 101)
+		assertRejected(t, result, err, 100)
 	})
 	t.Run("payload limit", func(t *testing.T) {
 		b := g.Atomic("t")
 		for range 2 {
 			b.Create(testEntity{Base: Base{ID: strings.Repeat("a", 1024*1024)}, Tenant: "t"})
 		}
+		b.Patch("extra", func(p *Patch[testEntity]) {
+			t.Error("patch callback ran after exceeding the payload limit")
+			p.Set("tenant", "t")
+		})
 		result, err := b.Execute(context.Background())
-		assertRejected(t, result, err, 2)
+		assertRejected(t, result, err, 1)
 	})
 }
