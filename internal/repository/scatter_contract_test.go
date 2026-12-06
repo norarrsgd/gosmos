@@ -149,7 +149,7 @@ func FuzzScatterScope(f *testing.F) {
 			t.Fatal(err)
 		}
 		parts := []string{key, region, user}
-		if err := m.validateScatterKey(parts); err == nil {
+		if _, err := m.explicitKey(parts); err == nil {
 			for _, part := range parts {
 				if !utf8.ValidString(part) || len(part) > 2048 {
 					t.Fatal("invalid accepted scope")

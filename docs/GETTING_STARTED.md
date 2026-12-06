@@ -224,7 +224,7 @@ _ = order
 _ = gravity
 ```
 
-Keys support one to three valid UTF-8 string components. Duplicate levels, gaps, non-string tagged properties, null key values, and incomplete keys are rejected. An empty string is a valid component. Calling `InPartition()` with zero components returns a validation error at execution.
+Keys support one to three valid UTF-8 string components with at most 2,048 bytes per component. A Cosmos container without large partition keys can enforce a lower limit. Duplicate levels, gaps, non-string tagged properties, null key values, and incomplete keys are rejected. An empty string is a valid component. Calling `InPartition()` with zero components returns a validation error at execution.
 
 ## Use your own document envelope
 

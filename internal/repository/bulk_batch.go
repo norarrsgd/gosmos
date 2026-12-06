@@ -6,8 +6,8 @@ import (
 	"sync"
 )
 
-// BulkBatch accepts at most 10,000 operations or 64 MiB of estimated payload and executes
-// ordered transaction chunks per partition, by default four partitions at once.
+// BulkBatch admits up to 10,000 operations and 64 MiB of estimated payload and routing data.
+// It executes ordered transaction chunks per partition, by default four partitions at once.
 // Successfully committed chunks remain committed if another chunk fails.
 type BulkBatch[T Entity] struct{ builder batchBuilder[T] }
 
@@ -55,7 +55,7 @@ func (b *BulkBatch[T]) Execute(ctx context.Context) (BatchResult[T], error) {
 		return result, err
 	}
 	groups := make([][]int, 0, len(b.builder.operations))
-	groupIndexes := make(map[string]int, len(b.builder.operations))
+	groupIndexes := make(map[partitionComponents]int, len(b.builder.operations))
 	for i, operation := range b.builder.operations {
 		if err := ctx.Err(); err != nil {
 			return result.rejected(err)
@@ -85,7 +85,7 @@ func (b *BulkBatch[T]) Execute(ctx context.Context) (BatchResult[T], error) {
 				for start < len(group) {
 					end := start
 					size = 1
-					for end < len(group) && end-start < 100 && size+b.builder.operations[group[end]].size <= batchMaxBytes {
+					for end < len(group) && end-start < batchMaxOperations && size+b.builder.operations[group[end]].size <= batchMaxBytes {
 						size += b.builder.operations[group[end]].size
 						end++
 					}

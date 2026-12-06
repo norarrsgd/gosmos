@@ -3,7 +3,6 @@ package repository
 import (
 	"math"
 	"time"
-	"unicode/utf8"
 )
 
 const defaultScatterPartitions = 100
@@ -67,20 +66,4 @@ func WithScatterGather(options ScatterGatherOptions) Option {
 		o.scatter = &config
 		return nil
 	}
-}
-
-func (m entityMetadata) validateScatterKey(key []string) error {
-	if _, err := m.explicitKey(key); err != nil {
-		return err
-	}
-	return validateScopedComponents(key)
-}
-
-func validateScopedComponents(key []string) error {
-	for _, component := range key {
-		if len(component) > 2048 || !utf8.ValidString(component) {
-			return validation("partition key must contain valid UTF-8 components of at most 2048 bytes")
-		}
-	}
-	return nil
 }

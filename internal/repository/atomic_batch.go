@@ -2,12 +2,18 @@ package repository
 
 import "context"
 
-// AtomicBatch executes all operations in a single logical partition transaction.
+// AtomicBatch admits up to 100 operations and 2 MiB of estimated payload for one transaction.
 type AtomicBatch[T Entity] struct{ builder batchBuilder[T] }
 
 func (g *Galaxy[T]) Atomic(pk ...string) *AtomicBatch[T] {
 	key, err := g.metadata.explicitKey(pk)
-	return &AtomicBatch[T]{builder: batchBuilder[T]{galaxy: g, key: &key, err: err}}
+	return &AtomicBatch[T]{builder: batchBuilder[T]{
+		galaxy:         g,
+		key:            &key,
+		operationLimit: batchMaxOperations,
+		byteLimit:      batchMaxBytes,
+		err:            err,
+	}}
 }
 
 func (b *AtomicBatch[T]) Create(item T, o ...WriteOption) *AtomicBatch[T] {
@@ -44,13 +50,6 @@ func (b *AtomicBatch[T]) Execute(ctx context.Context) (BatchResult[T], error) {
 	result, err := b.builder.initial()
 	if err != nil {
 		return result, err
-	}
-	size := 1
-	for _, operation := range b.builder.operations {
-		size += operation.size
-	}
-	if len(b.builder.operations) > 100 || size > batchMaxBytes {
-		return result.rejected(b.builder.galaxy.failure("batch", validation("atomic batch exceeds 100 operations or 2 MiB")))
 	}
 	indexes := make([]int, len(result.Items))
 	for i := range indexes {

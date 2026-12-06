@@ -9,10 +9,12 @@ Choose `Atomic` for one same-partition transaction, `Bulk` for partition-chunked
 | API | Transaction boundary | Limits | Failure behavior |
 |---|---|---|---|
 | `Atomic(pk...)` | All operations in one logical partition | 100 operations, 2 MiB estimated payload | One transaction; no chunking |
-| `Bulk()` | Each chunk within one logical partition | 10,000 operations and 64 MiB estimated payload overall; 100 operations and 2 MiB per chunk | Earlier chunks may remain committed |
+| `Bulk()` | Each chunk within one logical partition | 10,000 operations and 64 MiB of estimated payload and routing data overall, with 100 operations and 2 MiB of estimated payload per chunk | Earlier chunks may remain committed |
 | `Galaxy.Patch` | One document update | 10 patch operations | SDK item error |
 
-Bulk rejects additions beyond either overall limit before execution. It processes four partitions concurrently by default. Set `WithBulkConcurrency(workers)` to a value from 1 to 64 when creating the repository. Bulk observes cancellation while grouping and dispatching, and executes each partition's chunks in original operation order. Bulk and query worker limits are independent.
+Both builders enforce their overall limits as operations are added. An addition that exceeds a limit makes `Execute` return `ErrValidation` before sending a request. The result contains only previously admitted operations, each marked with that error. The Bulk estimate adds partition-key bytes and a bookkeeping allowance for each operation to the estimated transaction payload.
+
+Bulk processes four partitions concurrently by default. Set `WithBulkConcurrency(workers)` to a value from 1 to 64 when creating the repository. Bulk observes cancellation while grouping and dispatching, and executes each partition's chunks in original operation order. Bulk and query worker limits are independent.
 
 ## Replace with an ETag
 

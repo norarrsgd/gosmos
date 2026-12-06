@@ -47,11 +47,11 @@ const (
 // Hints configures query execution options.
 type Hints = repository.Hints
 
-// AtomicBatch executes all operations in a single logical partition transaction.
+// AtomicBatch admits up to 100 operations and 2 MiB of estimated payload for one transaction.
 type AtomicBatch[T Entity] = repository.AtomicBatch[T]
 
-// BulkBatch accepts at most 10,000 operations or 64 MiB of estimated payload and executes
-// ordered transaction chunks per partition, by default four partitions at once.
+// BulkBatch admits up to 10,000 operations and 64 MiB of estimated payload and routing data.
+// It executes ordered transaction chunks per partition, by default four partitions at once.
 // Successfully committed chunks remain committed if another chunk fails.
 type BulkBatch[T Entity] = repository.BulkBatch[T]
 
