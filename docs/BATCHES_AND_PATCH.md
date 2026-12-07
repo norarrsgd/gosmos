@@ -153,6 +153,8 @@ _, err := orders.Atomic("tenant-1").
 
 `Condition` validates paths against `T` (excluding the `-` array append marker), formats property names with bracket quoting, accepts only JSON scalar values, and rejects leading, trailing, or consecutive `And`/`Or` connectors. Predicate bytes count toward batch payload limits. An unmet condition returns HTTP 412 and matches `gosmos.ErrPreconditionFailed` on point patches and batch item results. Conditional predicates are also supported on `Bulk` and point `Patch` requests.
 
+Conditional patches are verified against the Azure Cosmos DB vNext emulator, not the live service. The emulator does not match string values containing U+0000, either in a condition or as a bound query parameter.
+
 ### Write JSON null
 
 ```go
