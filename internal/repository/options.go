@@ -59,6 +59,17 @@ func WithCache(maxEntries int, ttl time.Duration) Option {
 	}
 }
 
+// WithCacheBudgets enables process-local document caching bounded by entry count, TTL, and serialized byte budgets.
+func WithCacheBudgets(maxEntries int, ttl time.Duration, maxEntryBytes, maxTotalBytes int) Option {
+	return func(o *galaxyOptions) error {
+		if maxEntries < 1 || ttl <= 0 || maxEntryBytes < 1 || maxTotalBytes < 1 {
+			return validation("cache requires positive capacity, TTL, and byte budgets")
+		}
+		o.cache = cache.NewWithBudgets(maxEntries, ttl, maxEntryBytes, maxTotalBytes)
+		return nil
+	}
+}
+
 func WithConsistency(level azcosmos.ConsistencyLevel) Option {
 	return func(o *galaxyOptions) error { copy, err := copyConsistency(&level); o.consistency = copy; return err }
 }

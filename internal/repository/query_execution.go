@@ -120,17 +120,17 @@ func executeQuery[R any, T Entity](ctx context.Context, o *Orbit[T], page *query
 		if marshalErr == nil {
 			cacheKey := fmt.Sprintf("%x", sha256.Sum256(wire))
 			version := o.g.options.cache.Version()
-			if b, found := o.g.options.cache.Get(cacheKey); found {
+			if b, found := o.g.options.cache.GetQuery(cacheKey); found {
 				var cached []R
 				if json.Unmarshal(b, &cached) == nil {
 					return cached, g, nil
 				}
-				o.g.options.cache.Delete(cacheKey)
+				o.g.options.cache.DeleteQuery(cacheKey)
 			}
 			defer func() {
 				if resultErr == nil {
 					if b, e := json.Marshal(result); e == nil {
-						o.g.options.cache.PutIfVersion(cacheKey, b, version)
+						o.g.options.cache.PutQueryIfVersion(cacheKey, b, version)
 					}
 				}
 			}()

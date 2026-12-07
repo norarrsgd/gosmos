@@ -34,6 +34,11 @@ func WithCache(maxEntries int, ttl time.Duration) Option {
 	return repository.WithCache(maxEntries, ttl)
 }
 
+// WithCacheBudgets enables process-local document caching bounded by entry count, TTL, and serialized byte budgets.
+func WithCacheBudgets(maxEntries int, ttl time.Duration, maxEntryBytes, maxTotalBytes int) Option {
+	return repository.WithCacheBudgets(maxEntries, ttl, maxEntryBytes, maxTotalBytes)
+}
+
 func WithConsistency(level azcosmos.ConsistencyLevel) Option {
 	return repository.WithConsistency(level)
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 	"github.com/norarrsgd/gosmos/internal/cache"
 )
@@ -328,5 +329,139 @@ func TestValidationBeforeIO(t *testing.T) {
 	}
 	if _, err := g.Remove(context.Background(), "id", []string{"t"}, IfMatch("")); !errors.Is(err, ErrValidation) {
 		t.Fatal(err)
+	}
+}
+
+func TestWithCacheBudgetsValidation(t *testing.T) {
+	for _, opt := range []Option{
+		WithCacheBudgets(0, time.Minute, 1024, 2048),
+		WithCacheBudgets(2, 0, 1024, 2048),
+		WithCacheBudgets(2, time.Minute, 0, 2048),
+		WithCacheBudgets(2, time.Minute, 1024, 0),
+		WithCacheBudgets(2, time.Minute, -1, 2048),
+		WithCacheBudgets(2, time.Minute, 1024, -1),
+	} {
+		var o galaxyOptions
+		if err := opt(&o); !errors.Is(err, ErrValidation) {
+			t.Fatalf("expected ErrValidation for invalid cache budgets, got %v", err)
+		}
+	}
+	var o galaxyOptions
+	if err := WithCacheBudgets(2, time.Minute, 1024, 2048)(&o); err != nil || o.cache == nil {
+		t.Fatalf("expected valid cache budgets, got err=%v", err)
+	}
+}
+
+type targetedCacheFake struct {
+	fakeContainer
+	reads      int
+	queryCalls int
+	pages      [][]string
+}
+
+func (f *targetedCacheFake) ReadItem(ctx context.Context, pk azcosmos.PartitionKey, id string, o *azcosmos.ItemOptions) (azcosmos.ItemResponse, error) {
+	f.reads++
+	return f.fakeContainer.ReadItem(ctx, pk, id, o)
+}
+
+func (f *targetedCacheFake) PatchItem(context.Context, azcosmos.PartitionKey, string, azcosmos.PatchOperations, *azcosmos.ItemOptions) (azcosmos.ItemResponse, error) {
+	return azcosmos.ItemResponse{}, f.err
+}
+
+func (f *targetedCacheFake) NewQueryItemsPager(string, azcosmos.PartitionKey, *azcosmos.QueryOptions) *runtime.Pager[azcosmos.QueryItemsResponse] {
+	f.queryCalls++
+	pages := f.pages
+	i := 0
+	return runtime.NewPager(runtime.PagingHandler[azcosmos.QueryItemsResponse]{
+		More: func(azcosmos.QueryItemsResponse) bool { return i < len(pages) },
+		Fetcher: func(context.Context, *azcosmos.QueryItemsResponse) (azcosmos.QueryItemsResponse, error) {
+			raw := make([][]byte, len(pages[i]))
+			for j, s := range pages[i] {
+				raw[j] = []byte(s)
+			}
+			i++
+			return azcosmos.QueryItemsResponse{Items: raw}, f.err
+		},
+	})
+}
+
+func TestTargetedEvictionPreservesUnrelatedPointsAndClearsQueries(t *testing.T) {
+	m, err := inspectEntity[testEntity]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &targetedCacheFake{}
+	g := &Galaxy[testEntity]{container: f, metadata: m, options: galaxyOptions{cache: cache.New(10, time.Minute)}}
+	ctx := context.Background()
+
+	// Warm two point entries and one single-result query entry.
+	f.body = []byte(`{"id":"p1","tenant":"t1"}`)
+	if _, _, err := g.Get(ctx, "p1", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	f.body = []byte(`{"id":"p2","tenant":"t2"}`)
+	if _, _, err := g.Get(ctx, "p2", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	f.pages = [][]string{{`{"id":"p1","tenant":"t1"}`}}
+	if _, _, err := g.Query().InPartition("t").Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	readsBeforeWrite := f.reads
+	queriesBeforeWrite := f.queryCalls
+
+	// Patch p1; p2 must remain cached, while p1 and the query entry are evicted.
+	if _, err := g.Patch(ctx, "p1", []string{"t"}, func(p *Patch[testEntity]) {
+		p.Set("tenant", "t1-updated")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got2, _, err := g.Get(ctx, "p2", []string{"t"})
+	if err != nil || got2.Tenant != "t2" || f.reads != readsBeforeWrite {
+		t.Fatalf("expected p2 cache hit after p1 patch, got %+v err=%v reads=%d->%d", got2, err, readsBeforeWrite, f.reads)
+	}
+	f.body = []byte(`{"id":"p1","tenant":"t1-updated"}`)
+	got1, _, err := g.Get(ctx, "p1", []string{"t"})
+	if err != nil || got1.Tenant != "t1-updated" || f.reads != readsBeforeWrite+1 {
+		t.Fatalf("expected p1 cache miss after p1 patch, got %+v err=%v reads=%d->%d", got1, err, readsBeforeWrite, f.reads)
+	}
+	f.pages = [][]string{{`{"id":"p1","tenant":"t1-updated"}`}}
+	q1, _, err := g.Query().InPartition("t").Get(ctx)
+	if err != nil || q1.Tenant != "t1-updated" || f.queryCalls != queriesBeforeWrite+1 {
+		t.Fatalf("expected query cache miss after p1 patch, got %+v err=%v queries=%d->%d", q1, err, queriesBeforeWrite, f.queryCalls)
+	}
+
+	// Failed Remove still evicts p1 while keeping p2 cached.
+	f.err = errors.New("transport error")
+	_, _ = g.Remove(ctx, "p1", []string{"t"})
+	f.err = nil
+	f.body = []byte(`{"id":"p1","tenant":"t1-final"}`)
+	got1, _, err = g.Get(ctx, "p1", []string{"t"})
+	if err != nil || got1.Tenant != "t1-final" {
+		t.Fatalf("expected failed Remove to evict p1, got %+v err=%v", got1, err)
+	}
+	got2, _, err = g.Get(ctx, "p2", []string{"t"})
+	if err != nil || got2.Tenant != "t2" {
+		t.Fatalf("expected p2 to survive failed Remove of p1, got %+v err=%v", got2, err)
+	}
+
+	// Mutating pk slice inside a WriteOption must not bypass eviction of the original pk.
+	f.body = []byte(`{"id":"p3","tenant":"t"}`)
+	if _, _, err := g.Get(ctx, "p3", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	pk := []string{"t"}
+	mutatePK := WriteOption(func(*azcosmos.ItemOptions) error {
+		pk[0] = "u"
+		return nil
+	})
+	if _, err := g.Remove(ctx, "p3", pk, mutatePK); err != nil {
+		t.Fatal(err)
+	}
+	f.body = []byte(`{"id":"p3","tenant":"fresh3"}`)
+	got3, _, err := g.Get(ctx, "p3", []string{"t"})
+	if err != nil || got3.Tenant != "fresh3" {
+		t.Fatalf("expected original pk cache entry evicted despite callback mutation, got %+v err=%v", got3, err)
 	}
 }

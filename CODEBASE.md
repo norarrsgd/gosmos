@@ -148,7 +148,7 @@ Read consistency precedence is operation override -> repository default -> SDK/a
 
 Batch results keep service outcomes separate from local response decoding. `Committed` requires a successful transaction and a 2xx operation status. An incompatible returned resource body sets `DecodeError` without setting `Err` or the top-level execution error, so callers do not retry an already committed write; failed decoding also leaves any prepared entity intact instead of exposing a partially decoded value.
 
-`Patch` accepts one to ten operations and validates paths against entity structure. Dot notation and JSON Pointer notation use JSON field names; pointer escapes, array indices, and declared maps are supported. Paths cannot change `id` or root system properties beginning with `_`. Nil means JSON null, while `Remove` deletes a property. Patching does not invoke stamping hooks. Conditional filter predicates are not implemented.
+`Patch` accepts one to ten operations and validates paths against entity structure. Dot notation and JSON Pointer notation use JSON field names; pointer escapes, array indices, and declared maps are supported. Paths cannot change `id` or root system properties beginning with `_`. Nil means JSON null, while `Remove` deletes a property. Patching does not invoke stamping hooks. `Patch.Condition` attaches typed `PatchCondition` scalar predicates (`Eq`, `NotEq`, `Gt`, `Gte`, `Lt`, `Lte` joined by `And`/`Or`) with bracket-quoted paths and JSON-string escaping for `azcosmos` v1.5.0 `SetCondition`; predicate bytes count toward batch size budgets and HTTP 412 matches `ErrPreconditionFailed`. Conditional patch serialization is wire-tested offline; live/emulator enforcement is not verified here.
 
 `IfMatch` supports optimistic concurrency; an empty ETag is invalid. Fluent batch and patch builders retain validation failures, so start a new builder after invalid input.
 
@@ -158,13 +158,13 @@ Batch results keep service outcomes separate from local response decoding. `Comm
 
 ### Document cache
 
-`WithCache` enables repository-local caching for point reads and single-result queries. Lists, paged results, and SQL generation are uncached. Entries store copied JSON bytes; reads decode new values rather than sharing mutable documents.
+`WithCache` enables repository-local caching for point reads and single-result queries with default serialized byte budgets of 1 MiB per entry and 32 MiB total; `WithCacheBudgets` configures custom positive byte budgets. Lists, paged results, and SQL generation are uncached. Entries store copied JSON bytes; reads decode new values rather than sharing mutable documents.
 
-Point reads derive cache keys only when the cache is enabled and the read has no explicit consistency level.
+Point reads derive cache keys only when the cache is enabled and the read has no explicit consistency level. Point and query entries live in separate namespaces within the cache.
 
-`internal/cache/cache.go` uses a mutex, map, and FIFO list. Reads do not refresh TTL or promote entries. Replacement removes and reinserts an entry with a new expiry. Capacity bounds both entries and eviction metadata; there is no background refresh.
+`internal/cache/cache.go` uses a mutex, map, and FIFO list, tracking both entry count and serialized byte usage. Reads do not refresh TTL or promote entries. Replacement removes and reinserts an entry with a new expiry; oversized entries are skipped and oversized replacements remove any prior entry. Capacity and byte limits evict oldest entries until both hold; there is no background refresh.
 
-Mutating requests clear the repository cache conservatively, including uncertain transport outcomes. Generation checks prevent an older in-flight read from repopulating after invalidation. Other repositories, clients, and processes do not notify this cache; external changes remain subject to TTL.
+Mutating requests evict only the affected point keys and clear all cached query entries, including on failed or uncertain transport outcomes and partial batch success. Generation checks prevent an older in-flight read from repopulating after invalidation. Other repositories, clients, and processes do not notify this cache; external changes remain subject to TTL.
 
 ### Query statistics and recommendations
 

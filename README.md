@@ -104,7 +104,7 @@ Other limits:
 - Grouped or aggregate queries cannot also request ordering or ranking.
 - Query generation enforces [complexity, projection, and full-text budgets](docs/DECLARATIVE_QUERY_SYNTAX.md#query-construction-budgets) before execution.
 - Explicit read consistency cannot strengthen the account's consistency setting.
-- `WithAutomaticTuning` can apply measured page-size recommendations to eligible v1 lists. Conditional patch predicates and stored procedures remain unavailable in Gosmos.
+- `WithAutomaticTuning` can apply measured page-size recommendations to eligible v1 lists. Stored procedures remain unavailable in Gosmos.
 
 ## Run the examples
 

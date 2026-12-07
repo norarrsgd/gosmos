@@ -14,7 +14,9 @@ if err != nil {
 }
 ```
 
-Both capacity and TTL must be positive. The cache belongs to that repository instance; constructing a second repository does not share its entries, even if it uses the same SDK client and container.
+Both capacity and TTL must be positive. `WithCache` applies default serialized byte budgets of 1 MiB per entry and 32 MiB total. Use `WithCacheBudgets(maxEntries, ttl, maxEntryBytes, maxTotalBytes)` to configure custom positive byte budgets. Budgets measure serialized JSON entry bytes, not Go heap usage.
+
+The cache belongs to that repository instance; constructing a second repository does not share its entries, even if it uses the same SDK client and container.
 
 ### What is cached
 
@@ -34,11 +36,11 @@ Keys are hashes of operation inputs. Single-result query keys distinguish the no
 
 The bound is first-in-first-out, not least-recently-used. Reading an entry does not refresh its TTL or promote it in the eviction order. Replacing an entry removes and reinserts it with a new expiry. Expired entries are treated as misses.
 
-Capacity bounds stored entries. TTL does not arrange a background refresh; an expired read goes back to the service.
+Entries larger than the per-entry or total serialized byte budget are skipped; an oversized replacement removes any previous entry for that key without leaving stale data cached. When adding an entry would exceed the entry count or total byte budget, the oldest entries are evicted until both limits hold. TTL does not arrange a background refresh; an expired read goes back to the service.
 
 ### Mutation invalidation
 
-Create, replace, remove, patch, and batch execution invalidate cached reads in the same repository. Uncertain transport outcomes also clear cached entries conservatively. An in-flight read cannot repopulate the cache after a later invalidation using its older generation.
+Create, replace, remove, patch, and batch execution evict only the affected point entries (by ID and partition key) while invalidating all cached single-result query entries in the same repository. Unrelated point entries survive writes. Failed or uncertain transport outcomes still evict the submitted keys, and `Atomic` and `Bulk` batches evict every submitted key, including on partial success. Advancing the cache version prevents concurrent in-flight reads from repopulating stale data after an invalidation.
 
 This is process-local caching. A write through another repository, SDK client, or process does not notify this instance; the cached value can remain visible until expiry. Choose TTL to match your application's tolerance for external writes, or leave caching disabled.
 

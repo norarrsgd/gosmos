@@ -10,6 +10,7 @@ func (g *Galaxy[T]) Atomic(pk ...string) *AtomicBatch[T] {
 	return &AtomicBatch[T]{builder: batchBuilder[T]{
 		galaxy:         g,
 		key:            &key,
+		pkValues:       append([]string(nil), pk...),
 		operationLimit: batchMaxOperations,
 		byteLimit:      batchMaxBytes,
 		err:            err,
