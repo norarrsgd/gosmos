@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,7 +78,7 @@ func TestLivePatchConditions(t *testing.T) {
 	}
 	for label, value := range hostile {
 		t.Run(label, func(t *testing.T) {
-			if label == "nul" && strings.Contains(connection, "//localhost") {
+			if label == "nul" && os.Getenv("GOSMOS_TEST_EMULATOR") == "1" {
 				t.Skip("vNext emulator cannot match U+0000, in conditions or bound query parameters")
 			}
 			id := create(t, value)
