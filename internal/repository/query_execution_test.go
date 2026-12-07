@@ -285,19 +285,24 @@ func TestSelectAsHonorsJSONTags(t *testing.T) {
 }
 func TestAtomicInvalidatesPointCache(t *testing.T) {
 	g, _ := testGalaxy(t)
-	g.options.cache = cache.New(2, time.Minute)
+	g.options.cache = cache.New(4, time.Minute)
 	f := &batchFake{}
 	f.body = []byte(`{"id":"old","tenant":"t"}`)
 	g.container = f
 	ctx := context.Background()
 	g.Get(ctx, "id", []string{"t"})
+	g.Get(ctx, "other", []string{"t"})
 	f.body = []byte(`{"id":"new","tenant":"t"}`)
-	if _, e := g.Atomic("t").Create(testEntity{Tenant: "t"}).Execute(ctx); e != nil {
+	if _, e := g.Atomic("t").Replace(testEntity{Base: Base{ID: "id"}, Tenant: "t"}).Execute(ctx); e != nil {
 		t.Fatal(e)
 	}
 	got, _, e := g.Get(ctx, "id", []string{"t"})
 	if e != nil || got.ID != "new" {
 		t.Fatal("stale after transaction", got, e)
+	}
+	other, _, e := g.Get(ctx, "other", []string{"t"})
+	if e != nil || other.ID != "old" {
+		t.Fatal("unrelated point entry should survive atomic write", other, e)
 	}
 }
 func TestFailedWriteInvalidatesCache(t *testing.T) {

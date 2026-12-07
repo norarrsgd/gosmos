@@ -130,12 +130,28 @@ _ = gravity.ETag
 | `Replace(path, value)` | Replace an existing property |
 | `Remove(path)` | Remove a property |
 | `Increment(path, int64)` | Increment a numeric property by an integer |
+| `Condition(func(*PatchCondition[T]))` | Attach a typed conditional predicate (`Eq`, `NotEq`, `Gt`, `Gte`, `Lt`, `Lte` joined by `And`/`Or`) |
 
 Service rules still determine whether an operation is valid for the existing JSON value. Path validation checks the Go entity structure, not the current stored document.
 
 Use JSON names in dot notation, such as `data.status`, or JSON Pointer notation, such as `/data/status`. JSON Pointer escapes `~0` and `~1` are supported. Array traversal uses numeric indices; `Add` permits the array append marker where applicable. Map keys can be traversed when the model declares a map.
 
-Paths cannot modify `id` or root system properties beginning with `_`. Empty paths, unknown typed properties, traversal through scalars, malformed pointer escapes, and invalid array indices fail validation. The library does not provide conditional patch filter predicates; use ETag preconditions for version checks.
+Paths cannot modify `id` or root system properties beginning with `_`. Empty paths, unknown typed properties, traversal through scalars, malformed pointer escapes, and invalid array indices fail validation.
+
+### Conditional patch predicates
+
+```go
+_, err := orders.Atomic("tenant-1").
+    Patch("order-1", func(p *gosmos.Patch[Order]) {
+        p.Set("status", "paid").
+            Condition(func(c *gosmos.PatchCondition[Order]) {
+                c.Eq("status", "open").And().Gt("total", 0)
+            })
+    }).
+    Execute(ctx)
+```
+
+`Condition` validates paths against `T` (excluding the `-` array append marker), formats property names with bracket quoting, accepts only JSON scalar values, and rejects leading, trailing, or consecutive `And`/`Or` connectors. Predicate bytes count toward batch payload limits. An unmet condition returns HTTP 412 and matches `gosmos.ErrPreconditionFailed` on point patches and batch item results. Conditional predicates are also supported on `Bulk` and point `Patch` requests.
 
 ### Write JSON null
 
@@ -175,7 +191,7 @@ A `DecodeError` does not change `Committed`, populate `Err`, or make `Execute` r
 
 ## Cache invalidation
 
-Mutating requests invalidate the repository's cached reads. [Batch execution](../internal/repository/batch.go) and patch execution clear cached entries after transport failures because a service commit may already have happened. A successful chunk followed by a later failure cannot leave the repository assuming that no data changed.
+Mutating requests evict the affected point entries and invalidate cached single-result queries in the repository. [Batch execution](../internal/repository/batch.go) and patch execution evict submitted keys even after transport failures or partial batch success because a service commit may already have happened. Unrelated point entries remain cached.
 
 Changes made by another process or client are still subject to the cache TTL. [Read the cache policy →](CACHING_AND_STATISTICS.md#document-cache)
 

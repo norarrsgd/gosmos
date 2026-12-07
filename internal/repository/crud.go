@@ -83,7 +83,11 @@ func (g *Galaxy[T]) write(ctx context.Context, item T, replace bool, options []W
 	if v.Type() == reflect.TypeFor[T]() {
 		copy = v.Interface().(T)
 	}
-	key, err := g.metadata.key(v)
+	keyValues, err := g.metadata.keyValues(v)
+	if err != nil {
+		return zero, Gravity{}, g.failure(op, err)
+	}
+	key, err := stringKey(keyValues, g.metadata.componentCount)
 	if err != nil {
 		return zero, Gravity{}, g.failure(op, err)
 	}
@@ -102,7 +106,7 @@ func (g *Galaxy[T]) write(ctx context.Context, item T, replace bool, options []W
 		response, err = g.container.CreateItem(ctx, key, body, o)
 	}
 	if g.options.cache != nil {
-		g.options.cache.Clear()
+		g.options.cache.Invalidate(pointCacheKey(id, keyValues))
 	}
 	if err != nil {
 		return zero, gravity(response), g.failure(op, err)
@@ -152,8 +156,7 @@ func (g *Galaxy[T]) Get(ctx context.Context, id string, pk []string, options ...
 		pointCache = nil
 	}
 	if pointCache != nil {
-		cacheInput, _ := json.Marshal([]any{id, pk})
-		cacheKey = fmt.Sprintf("%x", sha256.Sum256(cacheInput))
+		cacheKey = pointCacheKey(id, pk)
 		cacheVersion = pointCache.Version()
 		if b, ok := pointCache.Get(cacheKey); ok {
 			var cached struct {
@@ -207,7 +210,12 @@ func (g *Galaxy[T]) Remove(ctx context.Context, id string, pk []string, options 
 	}
 	response, err := g.container.DeleteItem(ctx, key, id, o)
 	if g.options.cache != nil {
-		g.options.cache.Clear()
+		g.options.cache.Invalidate(pointCacheKey(id, pk))
 	}
 	return gravity(response), g.failure("remove", err)
+}
+
+func pointCacheKey(id string, pk []string) string {
+	cacheInput, _ := json.Marshal([]any{id, pk})
+	return fmt.Sprintf("%x", sha256.Sum256(cacheInput))
 }

@@ -1,15 +1,24 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"io"
+	"net/http"
 	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"github.com/norarrsgd/gosmos/internal/cache"
 )
 
 type batchFake struct {
@@ -408,4 +417,205 @@ func TestPreflightErrorsMarkEveryIncludedItem(t *testing.T) {
 		result, err := b.Execute(context.Background())
 		assertRejected(t, result, err, 1)
 	})
+}
+
+type bulkCacheFake struct {
+	fakeContainer
+	reads     int
+	responses []azcosmos.TransactionalBatchResponse
+	next      int
+}
+
+func (f *bulkCacheFake) ReadItem(ctx context.Context, pk azcosmos.PartitionKey, id string, o *azcosmos.ItemOptions) (azcosmos.ItemResponse, error) {
+	f.reads++
+	return f.fakeContainer.ReadItem(ctx, pk, id, o)
+}
+
+func (f *bulkCacheFake) NewTransactionalBatch(azcosmos.PartitionKey) azcosmos.TransactionalBatch {
+	return azcosmos.TransactionalBatch{}
+}
+
+func (f *bulkCacheFake) ExecuteTransactionalBatch(context.Context, azcosmos.TransactionalBatch, *azcosmos.TransactionalBatchOptions) (azcosmos.TransactionalBatchResponse, error) {
+	resp := f.responses[f.next]
+	f.next++
+	return resp, nil
+}
+
+func TestBulkTargetedCacheEvictionOnPartialSuccess(t *testing.T) {
+	g, _ := testGalaxy(t)
+	g.options.cache = cache.New(10, time.Minute)
+	f := &bulkCacheFake{}
+	g.container = f
+	ctx := context.Background()
+
+	// Warm p1 (mutated in batch), p2 (failed in batch), and p3 (unrelated).
+	f.body = []byte(`{"id":"p1","tenant":"t"}`)
+	if _, _, err := g.Get(ctx, "p1", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	f.body = []byte(`{"id":"p2","tenant":"t"}`)
+	if _, _, err := g.Get(ctx, "p2", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	f.body = []byte(`{"id":"p3","tenant":"keep"}`)
+	if _, _, err := g.Get(ctx, "p3", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Partial success in same partition where p1 succeeds (200) and p2 fails (412).
+	f.responses = []azcosmos.TransactionalBatchResponse{
+		{Success: false, OperationResults: []azcosmos.TransactionalBatchResult{
+			{StatusCode: 200},
+			{StatusCode: 412},
+		}},
+	}
+	_, _ = g.Bulk().
+		Replace(testEntity{Base: Base{ID: "p1"}, Tenant: "t"}).
+		Remove("p2", []string{"t"}).
+		Execute(ctx)
+
+	readsBefore := f.reads
+	got3, _, err := g.Get(ctx, "p3", []string{"t"})
+	if err != nil || got3.Tenant != "keep" || f.reads != readsBefore {
+		t.Fatalf("expected unrelated p3 to remain cached, got %+v err=%v reads=%d->%d", got3, err, readsBefore, f.reads)
+	}
+	f.body = []byte(`{"id":"p1","tenant":"fresh1"}`)
+	got1, _, err := g.Get(ctx, "p1", []string{"t"})
+	if err != nil || got1.Tenant != "fresh1" {
+		t.Fatalf("expected p1 evicted, got %+v err=%v", got1, err)
+	}
+	f.body = []byte(`{"id":"p2","tenant":"fresh2"}`)
+	got2, _, err := g.Get(ctx, "p2", []string{"t"})
+	if err != nil || got2.Tenant != "fresh2" {
+		t.Fatalf("expected p2 evicted on partial failure, got %+v err=%v", got2, err)
+	}
+}
+
+func TestBatchConditionalPatchBudgetAndPreconditionFailed(t *testing.T) {
+	g, _ := testGalaxy(t)
+	f := &bulkCacheFake{}
+	g.container = f
+
+	// Condition bytes count toward the 2 MiB atomic batch size budget.
+	largeVal := strings.Repeat("a", 1024*1024)
+	b := g.Atomic("t").
+		Patch("id1", func(p *Patch[testEntity]) {
+			p.Set("tenant", "t").Condition(func(c *PatchCondition[testEntity]) { c.Eq("tenant", largeVal) })
+		}).
+		Patch("id2", func(p *Patch[testEntity]) {
+			p.Set("tenant", "t").Condition(func(c *PatchCondition[testEntity]) { c.Eq("tenant", largeVal) })
+		})
+	res, err := b.Execute(context.Background())
+	if !errors.Is(err, ErrValidation) || len(res.Items) != 1 || f.next != 0 {
+		t.Fatalf("expected batch budget rejection before transport, items=%d err=%v calls=%d", len(res.Items), err, f.next)
+	}
+
+	// Unmet condition (412) matches ErrPreconditionFailed in Atomic and Bulk results.
+	f.responses = []azcosmos.TransactionalBatchResponse{
+		{Success: false, OperationResults: []azcosmos.TransactionalBatchResult{{StatusCode: 412}}},
+		{Success: false, OperationResults: []azcosmos.TransactionalBatchResult{{StatusCode: 412}}},
+	}
+	atomicRes, atomicErr := g.Atomic("t").Patch("id1", func(p *Patch[testEntity]) {
+		p.Set("tenant", "t2").Condition(func(c *PatchCondition[testEntity]) { c.Eq("tenant", "t1") })
+	}).Execute(context.Background())
+	if !errors.Is(atomicErr, ErrPreconditionFailed) || !errors.Is(atomicRes.Items[0].Err, ErrPreconditionFailed) || atomicRes.Items[0].Committed || atomicRes.Items[0].Status != 412 {
+		t.Fatalf("expected ErrPreconditionFailed for atomic patch, res=%+v err=%v", atomicRes, atomicErr)
+	}
+
+	bulkRes, bulkErr := g.Bulk().Patch("id1", []string{"t"}, func(p *Patch[testEntity]) {
+		p.Set("tenant", "t2").Condition(func(c *PatchCondition[testEntity]) { c.Eq("tenant", "t1") })
+	}).Execute(context.Background())
+	if !errors.Is(bulkErr, ErrPreconditionFailed) || !errors.Is(bulkRes.Items[0].Err, ErrPreconditionFailed) || bulkRes.Items[0].Committed || bulkRes.Items[0].Status != 412 {
+		t.Fatalf("expected ErrPreconditionFailed for bulk patch, res=%+v err=%v", bulkRes, bulkErr)
+	}
+}
+
+type batchWireTransport struct {
+	bodies [][]byte
+}
+
+func (t *batchWireTransport) Do(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet {
+		body := `{}`
+		if strings.Contains(req.URL.Path, "pkranges") {
+			body = `{"PartitionKeyRanges":[{"id":"0","minInclusive":"","maxExclusive":"FF"}]}`
+		} else if strings.Contains(req.URL.Path, "/colls/") {
+			body = `{"id":"col","partitionKey":{"paths":["/tenant"],"kind":"Hash"}}`
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	}
+	if req.Body != nil {
+		b, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		t.bodies = append(t.bodies, b)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader([]byte(`[{"statusCode":200}]`))),
+		Request:    req,
+	}, nil
+}
+
+func TestBatchConditionalPatchWireSerialization(t *testing.T) {
+	tr := &batchWireTransport{}
+	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	cred, err := azcosmos.NewKeyCredential(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := azcosmos.NewClientWithKey("https://localhost:8081", cred, &azcosmos.ClientOptions{
+		ClientOptions: azcore.ClientOptions{Transport: tr},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, err := client.NewContainer("db", "col")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := inspectEntity[testEntity]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Galaxy[testEntity]{container: container, metadata: m}
+
+	hostile := "a\"b\\c\nd"
+	res, err := g.Atomic("t").Patch("id1", func(p *Patch[testEntity]) {
+		p.Set("tenant", "t2").Condition(func(c *PatchCondition[testEntity]) {
+			c.Eq("tenant", hostile)
+		})
+	}).Execute(context.Background())
+	if err != nil || !res.Items[0].Committed {
+		t.Fatalf("expected committed batch patch, res=%+v err=%v", res, err)
+	}
+	if len(tr.bodies) != 1 {
+		t.Fatalf("expected 1 HTTP request, got %d", len(tr.bodies))
+	}
+	var ops []struct {
+		OperationType string `json:"operationType"`
+		ID            string `json:"id"`
+		ResourceBody  struct {
+			Condition  string           `json:"condition"`
+			Operations []map[string]any `json:"operations"`
+		} `json:"resourceBody"`
+	}
+	if err := json.Unmarshal(tr.bodies[0], &ops); err != nil {
+		t.Fatalf("invalid batch wire JSON: %v\nbody: %s", err, tr.bodies[0])
+	}
+	if len(ops) != 1 || ops[0].OperationType != "Patch" || ops[0].ID != "id1" {
+		t.Fatalf("unexpected batch wire op: %+v", ops)
+	}
+	wantHostile, _ := json.Marshal(hostile)
+	wantCond := `from c where c["tenant"] = ` + string(wantHostile)
+	if ops[0].ResourceBody.Condition != wantCond {
+		t.Fatalf("batch wire condition mismatch:\ngot:  %s\nwant: %s", ops[0].ResourceBody.Condition, wantCond)
+	}
 }

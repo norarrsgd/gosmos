@@ -49,6 +49,7 @@ func (r BatchResult[T]) rejected(err error) (BatchResult[T], error) {
 type batchOperation[T Entity] struct {
 	kind, id string
 	key      azcosmos.PartitionKey
+	pkValues []string
 	groupKey partitionComponents
 	body     []byte
 	patch    azcosmos.PatchOperations
@@ -66,6 +67,7 @@ type batchBuilder[T Entity] struct {
 	galaxy         *Galaxy[T]
 	operations     []batchOperation[T]
 	key            *azcosmos.PartitionKey
+	pkValues       []string
 	operationLimit int
 	byteLimit      int
 	estimatedBytes int
@@ -119,7 +121,7 @@ func (b *batchBuilder[T]) model(kind string, item T, options []WriteOption) {
 		b.err = err
 		return
 	}
-	operation := batchOperation[T]{kind: kind, key: key, item: copy}
+	operation := batchOperation[T]{kind: kind, key: key, pkValues: keyValues, item: copy}
 	if b.key == nil {
 		operation.groupKey = partitionIdentity(keyValues)
 	}
@@ -219,7 +221,10 @@ func (b *batchBuilder[T]) point(kind, id string, pk []string, patch func(*Patch[
 	}
 	operation := batchOperation[T]{kind: kind, id: id, key: key}
 	if b.key == nil {
+		operation.pkValues = append([]string(nil), pk...)
 		operation.groupKey = partitionIdentity(pk)
+	} else {
+		operation.pkValues = b.pkValues
 	}
 	if kind == "patch" {
 		if patch == nil {
@@ -304,7 +309,16 @@ func (b *batchBuilder[T]) executeChunk(ctx context.Context, indexes []int, resul
 	}
 	response, err := container.ExecuteTransactionalBatch(ctx, batch, &azcosmos.TransactionalBatchOptions{})
 	if b.galaxy.options.cache != nil {
-		b.galaxy.options.cache.Clear()
+		keys := make([]string, 0, len(indexes))
+		for _, index := range indexes {
+			operation := b.operations[index]
+			if operation.kind != "read" {
+				keys = append(keys, pointCacheKey(operation.id, operation.pkValues))
+			}
+		}
+		if len(keys) > 0 {
+			b.galaxy.options.cache.Invalidate(keys...)
+		}
 	}
 	if err != nil {
 		_, wrapped := fail(b.galaxy.failure("batch", err))

@@ -31,6 +31,7 @@ func TestRootAPI(t *testing.T) {
 	galaxy, err := gosmos.New[document](client, "db", "items",
 		gosmos.WithNamingPolicy(strings.ToLower),
 		gosmos.WithCache(10, time.Minute),
+		gosmos.WithCacheBudgets(10, time.Minute, 1024, 8192),
 		gosmos.WithTuner(tuner.NewMemory()),
 		gosmos.WithConsistency(azcosmos.ConsistencyLevelSession),
 		gosmos.WithRecordQueries(true),
@@ -65,7 +66,9 @@ func TestRootAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = galaxy.Atomic("tenant").Patch("id", func(p *gosmos.Patch[document]) {
-		p.Set("name", "updated")
+		p.Set("name", "updated").Condition(func(c *gosmos.PatchCondition[document]) {
+			c.Eq("name", "old")
+		})
 	}, gosmos.IfMatch("etag")).Execute(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}

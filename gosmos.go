@@ -59,6 +59,7 @@ type BulkBatch[T Entity] = repository.BulkBatch[T]
 type BatchItemResult[T Entity] = repository.BatchItemResult[T]
 type BatchResult[T Entity] = repository.BatchResult[T]
 type Patch[T Entity] = repository.Patch[T]
+type PatchCondition[T Entity] = repository.PatchCondition[T]
 
 // Error retains operation context and the original SDK error.
 type Error = repository.Error

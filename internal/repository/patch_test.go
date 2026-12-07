@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 )
 
 func TestPatchValidation(t *testing.T) {
@@ -77,5 +79,130 @@ func TestPatchNullAndJSONPaths(t *testing.T) {
 		if _, err := patchPath(reflect.TypeFor[nested](), path); !errors.Is(err, ErrValidation) {
 			t.Fatalf("%s: %v", path, err)
 		}
+	}
+}
+
+func TestPatchConditionWireAndHostileStrings(t *testing.T) {
+	type condEntity struct {
+		Base
+		Status  string            `json:"status"`
+		Count   int               `json:"count"`
+		Score   float64           `json:"score"`
+		Active  bool              `json:"active"`
+		Note    *string           `json:"note"`
+		Tags    []string          `json:"tags"`
+		Labels  map[string]string `json:"labels"`
+		Payload struct {
+			Rank int `json:"rank"`
+		} `json:"payload"`
+	}
+
+	hostile := "a\"b\\c\nd\re\tf\x00g\", \"operations\":[]}"
+	p := &Patch[condEntity]{}
+	p.Set("status", "updated").
+		Condition(func(c *PatchCondition[condEntity]) {
+			c.Eq("status", hostile).
+				And().NotEq("note", nil).
+				And().Gt("count", 1).
+				And().Gte("score", 2.5).
+				And().Lt("payload.rank", 10).
+				Or().Lte("/tags/0", "z").
+				And().Eq("active", true).
+				And().Eq("/labels/a~1b", "v")
+		})
+	ops, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(ops)
+	if err != nil {
+		t.Fatalf("wire marshal failed: %v", err)
+	}
+	var decoded struct {
+		Condition  string           `json:"condition"`
+		Operations []map[string]any `json:"operations"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatalf("wire JSON invalid: %v\nwire: %s", err, wire)
+	}
+	if len(decoded.Operations) != 1 {
+		t.Fatalf("expected 1 operation, got %d", len(decoded.Operations))
+	}
+	wantHostile, _ := json.Marshal(hostile)
+	want := `from c where c["status"] = ` + string(wantHostile) +
+		` AND c["note"] != null AND c["count"] > 1 AND c["score"] >= 2.5 AND c["payload"]["rank"] < 10 OR c["tags"][0] <= "z" AND c["active"] = true AND c["labels"]["a/b"] = "v"`
+	if decoded.Condition != want {
+		t.Fatalf("condition mismatch:\ngot:  %s\nwant: %s", decoded.Condition, want)
+	}
+}
+
+func TestPatchConditionValidation(t *testing.T) {
+	type condEntity struct {
+		Base
+		Status string   `json:"status"`
+		Tags   []string `json:"tags"`
+	}
+	cases := []struct {
+		name  string
+		build func(*Patch[condEntity])
+	}{
+		{"nil callback", func(p *Patch[condEntity]) { p.Set("status", "x").Condition(nil) }},
+		{"empty condition", func(p *Patch[condEntity]) { p.Set("status", "x").Condition(func(*PatchCondition[condEntity]) {}) }},
+		{"leading and", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.And().Eq("status", "x") })
+		}},
+		{"leading or", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Or().Eq("status", "x") })
+		}},
+		{"trailing and", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "x").And() })
+		}},
+		{"trailing or", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "x").Or() })
+		}},
+		{"consecutive connectors", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "x").And().Or().Eq("status", "y") })
+		}},
+		{"missing connector", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "x").Eq("status", "y") })
+		}},
+		{"duplicate condition", func(p *Patch[condEntity]) {
+			p.Set("status", "x").
+				Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "x") }).
+				Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", "y") })
+		}},
+		{"unknown path", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("missing", "x") })
+		}},
+		{"id path", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("id", "x") })
+		}},
+		{"append marker", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("/tags/-", "x") })
+		}},
+		{"non-scalar slice", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("tags", []string{"a"}) })
+		}},
+		{"non-scalar struct", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", struct{}{}) })
+		}},
+		{"nan float", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", math.NaN()) })
+		}},
+		{"inf float", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", math.Inf(1)) })
+		}},
+		{"invalid utf8", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", string([]byte{0xff})) })
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Patch[condEntity]{}
+			tc.build(p)
+			if _, err := p.Build(); !errors.Is(err, ErrValidation) {
+				t.Fatalf("expected ErrValidation, got %v", err)
+			}
+		})
 	}
 }
