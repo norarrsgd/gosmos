@@ -619,3 +619,52 @@ func TestBatchConditionalPatchWireSerialization(t *testing.T) {
 		t.Fatalf("batch wire condition mismatch:\ngot:  %s\nwant: %s", ops[0].ResourceBody.Condition, wantCond)
 	}
 }
+
+type mutableKeyEntity struct {
+	Base
+	pk []string
+}
+
+func (e mutableKeyEntity) PartitionKeyValues() []string { return e.pk }
+
+func TestBatchPartitionKeyerSnapshotBeforeMutation(t *testing.T) {
+	m, err := inspectEntity[mutableKeyEntity]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err = m.withPartitionKeyCount(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &bulkCacheFake{}
+	g := &Galaxy[mutableKeyEntity]{
+		container: f,
+		metadata:  m,
+		options:   galaxyOptions{cache: cache.New(10, time.Minute), partitionKeyCount: 1},
+	}
+	ctx := context.Background()
+
+	f.body = []byte(`{"id":"doc1"}`)
+	if _, _, err := g.Get(ctx, "doc1", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+
+	pk := []string{"t"}
+	batch := g.Atomic("t").Replace(mutableKeyEntity{Base: Base{ID: "doc1"}, pk: pk})
+	pk[0] = "mutated"
+
+	f.responses = []azcosmos.TransactionalBatchResponse{
+		{Success: true, OperationResults: []azcosmos.TransactionalBatchResult{{StatusCode: 200}}},
+	}
+	if _, err := batch.Execute(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	readsBefore := f.reads
+	if _, _, err := g.Get(ctx, "doc1", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.reads != readsBefore+1 {
+		t.Fatalf("expected cache entry for original partition key to be evicted, reads=%d->%d", readsBefore, f.reads)
+	}
+}

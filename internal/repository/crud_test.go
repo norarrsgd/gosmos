@@ -445,4 +445,23 @@ func TestTargetedEvictionPreservesUnrelatedPointsAndClearsQueries(t *testing.T) 
 	if err != nil || got2.Tenant != "t2" {
 		t.Fatalf("expected p2 to survive failed Remove of p1, got %+v err=%v", got2, err)
 	}
+
+	// Mutating pk slice inside a WriteOption must not bypass eviction of the original pk.
+	f.body = []byte(`{"id":"p3","tenant":"t"}`)
+	if _, _, err := g.Get(ctx, "p3", []string{"t"}); err != nil {
+		t.Fatal(err)
+	}
+	pk := []string{"t"}
+	mutatePK := WriteOption(func(*azcosmos.ItemOptions) error {
+		pk[0] = "u"
+		return nil
+	})
+	if _, err := g.Remove(ctx, "p3", pk, mutatePK); err != nil {
+		t.Fatal(err)
+	}
+	f.body = []byte(`{"id":"p3","tenant":"fresh3"}`)
+	got3, _, err := g.Get(ctx, "p3", []string{"t"})
+	if err != nil || got3.Tenant != "fresh3" {
+		t.Fatalf("expected original pk cache entry evicted despite callback mutation, got %+v err=%v", got3, err)
+	}
 }

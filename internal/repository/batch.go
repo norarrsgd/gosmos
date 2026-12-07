@@ -121,7 +121,7 @@ func (b *batchBuilder[T]) model(kind string, item T, options []WriteOption) {
 		b.err = err
 		return
 	}
-	operation := batchOperation[T]{kind: kind, key: key, pkValues: keyValues, item: copy}
+	operation := batchOperation[T]{kind: kind, key: key, pkValues: append([]string(nil), keyValues...), item: copy}
 	if b.key == nil {
 		operation.groupKey = partitionIdentity(keyValues)
 	}

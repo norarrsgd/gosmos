@@ -254,50 +254,41 @@ func patchConditionScalar(value any) (string, error) {
 		}
 		rv = rv.Elem()
 	}
-	switch v := rv.Interface().(type) {
-	case json.Number:
-		f, err := strconv.ParseFloat(string(v), 64)
+	if n, ok := rv.Interface().(json.Number); ok {
+		if !json.Valid([]byte(n)) {
+			return "", validation("patch condition number must be a JSON number")
+		}
+		f, err := strconv.ParseFloat(string(n), 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return "", validation("patch condition number must be finite")
 		}
-		return string(v), nil
-	case string:
-		if !utf8.ValidString(v) {
+		return string(n), nil
+	}
+	switch rv.Kind() {
+	case reflect.String:
+		s := rv.String()
+		if !utf8.ValidString(s) {
 			return "", validation("patch condition string must be valid UTF-8")
 		}
-		encoded, err := json.Marshal(v)
+		encoded, err := json.Marshal(s)
 		if err != nil {
 			return "", validation("invalid patch condition string: %v", err)
 		}
 		return string(encoded), nil
-	case bool:
-		return strconv.FormatBool(v), nil
-	case int:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int8:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int16:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int32:
-		return strconv.FormatInt(int64(v), 10), nil
-	case int64:
-		return strconv.FormatInt(v, 10), nil
-	case uint:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint8:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint16:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint32:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint64:
-		return strconv.FormatUint(v, 10), nil
-	case float32:
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+	case reflect.Bool:
+		return strconv.FormatBool(rv.Bool()), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(rv.Int(), 10), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(rv.Uint(), 10), nil
+	case reflect.Float32:
+		v := rv.Float()
+		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return "", validation("patch condition number must be finite")
 		}
-		return strconv.FormatFloat(float64(v), 'g', -1, 32), nil
-	case float64:
+		return strconv.FormatFloat(v, 'g', -1, 32), nil
+	case reflect.Float64:
+		v := rv.Float()
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return "", validation("patch condition number must be finite")
 		}
@@ -426,6 +417,7 @@ func (g *Galaxy[T]) Patch(ctx context.Context, id string, pk []string, build fun
 	if err != nil {
 		return Gravity{}, g.failure("patch", err)
 	}
+	pkSnapshot := append([]string(nil), pk...)
 	p := &Patch[T]{}
 	build(p)
 	operations, err := p.Build()
@@ -442,7 +434,7 @@ func (g *Galaxy[T]) Patch(ctx context.Context, id string, pk []string, build fun
 	}
 	response, err := container.PatchItem(ctx, key, id, operations, o)
 	if g.options.cache != nil {
-		g.options.cache.Invalidate(pointCacheKey(id, pk))
+		g.options.cache.Invalidate(pointCacheKey(id, pkSnapshot))
 	}
 	return gravity(response), g.failure("patch", err)
 }

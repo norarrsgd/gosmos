@@ -195,6 +195,21 @@ func TestPatchConditionValidation(t *testing.T) {
 		{"invalid utf8", func(p *Patch[condEntity]) {
 			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", string([]byte{0xff})) })
 		}},
+		{"non-json hex number", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", json.Number("0x1p0")) })
+		}},
+		{"non-json plus number", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", json.Number("+1")) })
+		}},
+		{"non-json leading zero number", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", json.Number("01")) })
+		}},
+		{"non-json trailing dot number", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", json.Number("1.")) })
+		}},
+		{"non-json leading dot number", func(p *Patch[condEntity]) {
+			p.Set("status", "x").Condition(func(c *PatchCondition[condEntity]) { c.Eq("status", json.Number(".5")) })
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,5 +219,45 @@ func TestPatchConditionValidation(t *testing.T) {
 				t.Fatalf("expected ErrValidation, got %v", err)
 			}
 		})
+	}
+}
+
+func TestPatchConditionDefinedScalarTypes(t *testing.T) {
+	type customStatus string
+	type customCount int32
+	type customFlag bool
+	type customScore float64
+	type condEntity struct {
+		Base
+		Status customStatus `json:"status"`
+		Count  customCount  `json:"count"`
+		Active customFlag   `json:"active"`
+		Score  customScore  `json:"score"`
+	}
+	p := &Patch[condEntity]{}
+	p.Set("status", customStatus("closed")).
+		Condition(func(c *PatchCondition[condEntity]) {
+			c.Eq("status", customStatus("open")).
+				And().Gt("count", customCount(2)).
+				And().Eq("active", customFlag(true)).
+				And().Lte("score", customScore(9.5))
+		})
+	ops, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Condition string `json:"condition"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	want := `from c where c["status"] = "open" AND c["count"] > 2 AND c["active"] = true AND c["score"] <= 9.5`
+	if decoded.Condition != want {
+		t.Fatalf("got %q, want %q", decoded.Condition, want)
 	}
 }

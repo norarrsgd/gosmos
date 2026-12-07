@@ -87,6 +87,7 @@ func (g *Galaxy[T]) write(ctx context.Context, item T, replace bool, options []W
 	if err != nil {
 		return zero, Gravity{}, g.failure(op, err)
 	}
+	keyValues = append([]string(nil), keyValues...)
 	key, err := stringKey(keyValues, g.metadata.componentCount)
 	if err != nil {
 		return zero, Gravity{}, g.failure(op, err)
@@ -204,13 +205,14 @@ func (g *Galaxy[T]) Remove(ctx context.Context, id string, pk []string, options 
 	if err != nil {
 		return Gravity{}, g.failure("remove", err)
 	}
+	pkSnapshot := append([]string(nil), pk...)
 	o, err := writeOptions(options)
 	if err != nil {
 		return Gravity{}, g.failure("remove", err)
 	}
 	response, err := g.container.DeleteItem(ctx, key, id, o)
 	if g.options.cache != nil {
-		g.options.cache.Invalidate(pointCacheKey(id, pk))
+		g.options.cache.Invalidate(pointCacheKey(id, pkSnapshot))
 	}
 	return gravity(response), g.failure("remove", err)
 }
