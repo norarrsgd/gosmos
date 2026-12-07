@@ -54,6 +54,10 @@ func TestRootAPI(t *testing.T) {
 	if !strings.HasPrefix(statement.Text, `SELECT c["name"] FROM c WHERE `) || len(statement.Params) != 2 {
 		t.Fatalf("unexpected statement: %#v", statement)
 	}
+	sorted, err := galaxy.Query().Join(query.JoinOptions{Alias: "t", ArrayPath: "Tags", Columns: []string{"Name"}}).OrderByDescending("Name", "t").GenerateQuery()
+	if err != nil || !strings.HasSuffix(sorted.Text, `ORDER BY t["name"] DESC`) {
+		t.Fatalf("alias sort: %q %v", sorted.Text, err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err = gosmos.ListAs[result](ctx, orbit); !errors.Is(err, context.Canceled) {

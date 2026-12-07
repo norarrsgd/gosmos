@@ -106,12 +106,20 @@ func (o *Orbit[T]) Select(columns ...string) *Orbit[T] {
 	o.input.Columns.Names = append([]string(nil), columns...)
 	return o
 }
-func (o *Orbit[T]) OrderBy(column string) *Orbit[T] {
-	o.input.Sorting = append(o.input.Sorting, query.Sorting{Column: column, Direction: query.Asc})
-	return o
+
+// OrderBy sorts ascending. An optional alias names the declared join alias that owns column.
+func (o *Orbit[T]) OrderBy(column string, alias ...string) *Orbit[T] {
+	return o.orderBy(column, query.Asc, alias)
 }
-func (o *Orbit[T]) OrderByDescending(column string) *Orbit[T] {
-	o.input.Sorting = append(o.input.Sorting, query.Sorting{Column: column, Direction: query.Desc})
+func (o *Orbit[T]) OrderByDescending(column string, alias ...string) *Orbit[T] {
+	return o.orderBy(column, query.Desc, alias)
+}
+func (o *Orbit[T]) orderBy(column string, direction query.Direction, alias []string) *Orbit[T] {
+	s := query.Sorting{Column: column, Direction: direction}
+	if len(alias) > 0 {
+		s.Alias = alias[0]
+	}
+	o.input.Sorting = append(o.input.Sorting, s)
 	return o
 }
 func (o *Orbit[T]) GroupBy(columns ...string) *Orbit[T] {

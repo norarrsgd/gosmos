@@ -98,9 +98,12 @@ type AggregationOption struct {
 	Column    string
 	Aggregate Aggregate
 }
+
+// Sorting orders by a property of Alias, which is empty or "c" for the document, or the declared join alias.
 type Sorting struct {
 	Column    string
 	Direction Direction
+	Alias     string
 }
 type Page struct {
 	Size              int

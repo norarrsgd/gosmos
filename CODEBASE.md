@@ -101,6 +101,8 @@ All paths in this section are under `query/`.
 
 Values belong in bindings, not interpolated SQL. Source identifiers are validated before bracket formatting, including after naming-policy transformation. New identifier-bearing inputs must use those checks; new predicates and projections must keep shape flags accurate so execution policy cannot be bypassed.
 
+`Sorting.Alias` must be empty, `c`, or the declared join alias, and weighted sorting takes none. Scatter-gather rejects ordering over joins, so only `c` sorts reach its merge.
+
 Parameter names are opaque and distinguish predicate occurrences, even when values match. Use the bindings returned with the statement. SQL rendering reuses each predicate's parameter name in its binding and expression and writes filter groups into one buffer. `Normalize` replaces parameters outside quoted text in first-occurrence order, preserves repeated references, and returns the original unique names. It copies spans only when a parameter is replaced and returns the original string when there are no replacements. Do not replace it with a regular-expression substitution.
 
 Generation preflights at most 1,024 combined structural nodes, 64 KiB of metadata, and 1,024 parameters before rendering or hashing predicate IDs. Ordered deduplication uses membership maps; repeated binding identities use per-base suffix counters. Final SQL is limited to 256 KiB. Full-text arrays have at most 64 terms per predicate, 1,024 bytes per term, and 64 KiB total term bytes across a query. These are local library budgets, not Cosmos service limits; arbitrary ordinary parameter values still need application limits.
@@ -201,6 +203,7 @@ Add tests beside the package that owns the behavior:
 - `internal/repository/*_test.go`: fake SDK containers for metadata, CRUD, consistency, paging, cache interaction, statistics, batches, and patch behavior.
 - `internal/exec/guard_test.go`: cross-partition shape rejection before SDK execution. Repository scatter tests cover budgets, cancellation, merge semantics, and scoped backend dispatch. The public live scatter test is opt-in for a dedicated read-only fixture.
 - `patch_live_test.go`: opt-in conditional-patch check (`GOSMOS_PATCH_TEST_ONLY=1` plus the `GOSMOS_TEST_*` connection variables) against a dedicated container partitioned on `/tenant`. It writes, then removes, its own documents. Set `GOSMOS_TEST_EMULATOR=1` for an emulator run to skip the U+0000 case.
+- `sort_live_test.go`: opt-in join-alias sorting check (`GOSMOS_SORT_TEST_ONLY=1` plus the `GOSMOS_TEST_*` connection variables) against a dedicated container partitioned on `/tenant`. It writes, then removes, its own documents.
 - `internal/cache/cache_test.go`: FIFO, expiry, copying, and invalidation generations.
 - `tuner/storage_test.go` and `tuner/sqlite/storage_test.go`: storage, recommendations, paths/locks, retention, and transactional failure behavior.
 - `gosmos_test.go`: public facade compatibility. `examples/darkmatter/main_test.go` covers the example harness.

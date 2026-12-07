@@ -266,6 +266,8 @@ _ = orbit
 
 This adds `JOIN item IN c["items"]` and selects the requested joined fields. A join expands document arrays; it does not join separate containers. Joined field comparisons can use `query.Field("price", "item")` as an operand. Join aliases, source paths, and selected fields are validated.
 
+Pass the join alias as the second argument to `OrderBy` or `OrderByDescending` to sort by a joined field, as in `OrderBy("sku", "item")`. See [join-alias sorting](DECLARATIVE_QUERY_SYNTAX.md#sort-by-a-join-alias) for the accepted shapes and verification status.
+
 ## Generate without executing
 
 ```go

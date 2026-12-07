@@ -42,11 +42,31 @@ The parameter values are `"open"` and `100`. A zero-valued operator means `Eq`. 
 | `Columns.Aggregates` | Root aggregate expressions |
 | `Columns.Join` | One document-array join |
 | `Columns.Projection` | Named/nested output projection |
-| `Sorting` | Ordered scalar fields or ranking weights |
+| `Sorting` | Ordered scalar fields, optionally on the join alias, or ranking weights |
 | `Groups` | Explicit group-by source paths |
 | `NamingPolicy` | Function applied to each source-path segment |
 
 Without selected columns or a projection, the builder selects full documents. Adding aggregates changes the selection and infers grouping from selected scalar fields.
+
+## Sort by a join alias
+
+`Sorting.Alias` selects which input owns `Column`. Empty or `c` means the document; the only other accepted value is the declared `Columns.Join.Alias`. Weighted entries cannot carry an alias. The naming policy applies to the column path, not the alias.
+
+```go
+statement, err := query.Build(query.Input{
+    Columns: query.ColumnOptions{
+        Names: []string{"id"},
+        Join:  &query.JoinOptions{Alias: "item", ArrayPath: "items", Columns: []string{"sku"}},
+    },
+    Sorting: []query.Sorting{{Column: "sku", Alias: "item"}},
+})
+```
+
+```sql
+SELECT c["id"], item["sku"] FROM c JOIN item IN c["items"] ORDER BY item["sku"] ASC
+```
+
+Select columns or use a projection with a join. A join with neither emits `SELECT *`, and join columns without root columns emit `SELECT c.*`; the vNext emulator rejects both. Alias sorting with selected columns and with a projection was verified on the vNext emulator within one logical partition. The live service is unverified.
 
 ## Combine clusters
 

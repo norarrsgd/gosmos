@@ -33,6 +33,9 @@ func (b *builder) order() (string, error) {
 	var weights []string
 	for _, s := range b.input.Sorting {
 		if s.Direction == Weighted {
+			if s.Alias != "" {
+				return "", fmt.Errorf("weights cannot have a sorting alias")
+			}
 			w, e := validateWeights(s.Column)
 			if e != nil {
 				return "", e
@@ -47,7 +50,11 @@ func (b *builder) order() (string, error) {
 		if direction != Asc && direction != Desc {
 			return "", fmt.Errorf("invalid sorting direction")
 		}
-		p, e := b.property("c", s.Column)
+		join := b.input.Columns.Join
+		if s.Alias != "" && s.Alias != "c" && (join == nil || s.Alias != join.Alias) {
+			return "", fmt.Errorf("undeclared sorting alias %q", s.Alias)
+		}
+		p, e := b.property(s.Alias, s.Column)
 		if e != nil {
 			return "", e
 		}
