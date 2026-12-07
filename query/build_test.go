@@ -180,3 +180,36 @@ func BenchmarkNormalize(b *testing.B) {
 		})
 	}
 }
+
+func TestSortingAlias(t *testing.T) {
+	join := &JoinOptions{Alias: "t", ArrayPath: "tags", Columns: []string{"name"}}
+	projection := new(ProjectionBuilder).Field("tag", "name", "t").Build()
+	for _, test := range []struct {
+		input Input
+		want  string
+	}{
+		{Input{Sorting: []Sorting{{Column: "name"}}}, `SELECT * FROM c ORDER BY c["name"] ASC`},
+		{Input{Sorting: []Sorting{{Column: "name", Alias: "c"}}}, `SELECT * FROM c ORDER BY c["name"] ASC`},
+		{Input{Columns: ColumnOptions{Names: []string{"id"}, Join: join}, Sorting: []Sorting{{Column: "name", Alias: "t", Direction: Desc}}}, `SELECT c["id"], t["name"] FROM c JOIN t IN c["tags"] ORDER BY t["name"] DESC`},
+		{Input{Columns: ColumnOptions{Projection: &projection, Join: &JoinOptions{Alias: "t", ArrayPath: "tags"}}, Sorting: []Sorting{{Column: "name", Alias: "t"}}}, `SELECT t["name"] AS tag FROM c JOIN t IN c["tags"] ORDER BY t["name"] ASC`},
+	} {
+		s, err := Build(test.input)
+		if err != nil || s.Text != test.want || !s.Shape.OrderBy {
+			t.Fatalf("got %q %v, want %q", s.Text, err, test.want)
+		}
+	}
+	for _, input := range []Input{
+		{Sorting: []Sorting{{Column: "name", Alias: "t"}}},
+		{Columns: ColumnOptions{Join: join}, Sorting: []Sorting{{Column: "name", Alias: "zz"}}},
+		{Columns: ColumnOptions{Join: join}, Sorting: []Sorting{{Column: "name", Alias: "T"}}},
+		{Columns: ColumnOptions{Join: join}, Sorting: []Sorting{{Column: "name", Alias: "t;--"}}},
+		{Columns: ColumnOptions{Join: join}, Sorting: []Sorting{{Column: "name", Alias: "t]"}}},
+		{Columns: ColumnOptions{Join: &JoinOptions{Alias: "ORDER", ArrayPath: "tags"}}, Sorting: []Sorting{{Column: "name", Alias: "ORDER"}}},
+		{Columns: ColumnOptions{Top: 1}, Clusters: []Cluster{{Catalysts: []Catalyst{{Column: "a", Operator: FTScore, Value: []string{"a"}}, {Column: "b", Operator: FTScore, Value: []string{"b"}}}}}, Sorting: []Sorting{{Direction: Weighted, Column: "1, 2", Alias: "c"}}},
+		{Sorting: []Sorting{{Column: "name", Alias: strings.Repeat("a", MaxQueryTextBytes+1)}}},
+	} {
+		if s, err := Build(input); err == nil {
+			t.Fatalf("accepted %q", s.Text)
+		}
+	}
+}

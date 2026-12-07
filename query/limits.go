@@ -64,7 +64,7 @@ func validateInputBudget(in Input) error {
 		}
 	}
 	for _, sort := range in.Sorting {
-		if err := b.take(0, sort.Column, string(sort.Direction)); err != nil {
+		if err := b.take(0, sort.Column, string(sort.Direction), sort.Alias); err != nil {
 			return err
 		}
 	}

@@ -187,3 +187,28 @@ func TestAcrossPartitionsFailureReturnsNoRows(t *testing.T) {
 		t.Fatalf("rows=%v gravity=%+v err=%v", rows, gravity, err)
 	}
 }
+
+func TestSortingAliasAPIs(t *testing.T) {
+	f := &scatterFake{}
+	g := &Galaxy[testQueryEntity]{container: f, metadata: testQueryMetadata(t), options: galaxyOptions{crossPartition: true}}
+	if err := WithScatterGather(ScatterGatherOptions{})(&g.options); err != nil {
+		t.Fatal(err)
+	}
+	join := query.JoinOptions{Alias: "t", ArrayPath: "tags", Columns: []string{"name"}}
+	const want = `SELECT c["id"], t["name"] FROM c JOIN t IN c["tags"] ORDER BY t["name"] ASC, c["id"] DESC`
+	fluent, err := g.Query().Select("id").Join(join).OrderBy("name", "t").OrderByDescending("id").GenerateQuery()
+	if err != nil || fluent.Text != want {
+		t.Fatalf("fluent %q %v", fluent.Text, err)
+	}
+	declarative, err := g.GenerateQuery(nil, ListOptions{
+		Columns: query.ColumnOptions{Names: []string{"id"}, Join: &join},
+		Sorting: []query.Sorting{{Column: "name", Alias: "t"}, {Column: "id", Direction: query.Desc}},
+	})
+	if err != nil || declarative.Text != want {
+		t.Fatalf("declarative %q %v", declarative.Text, err)
+	}
+	_, _, err = g.Query().AcrossPartitions([][]string{{"a"}, {"b"}}).Join(join).OrderBy("name", "t").List(t.Context())
+	if !errors.Is(err, ErrUnsupportedCrossPartition) {
+		t.Fatalf("scatter: %v", err)
+	}
+}
