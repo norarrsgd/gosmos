@@ -36,7 +36,7 @@ Property paths are validated, values are bound as parameters, and `Gravity` carr
 | Typed and nested projections | `SelectAs`, `ListAs`, `Project`, field operands | [Fluent query builder](docs/FLUENT_QUERY_BUILDER.md#projections) |
 | Vector similarity | `VectorDistance`, top-k queries, score fields | [Vector search](docs/VECTOR_SEARCH.md) |
 | Text search and hybrid ranking | Literal string predicates, full-text filters, RRF | [Full-text and hybrid search](docs/FULLTEXT_SEARCH.md) |
-| Transactions and partial updates | `Atomic`, `Bulk`, `Patch`, ETag preconditions | [Batches and patch](docs/BATCHES_AND_PATCH.md) |
+| Transactions and partial updates | `Atomic`, `Bulk`, `Patch`, conditional patches, ETag preconditions | [Batches and patch](docs/BATCHES_AND_PATCH.md) |
 | Paging and consistency | Opaque tokens, per-request consistency, execution hints | [Query execution](docs/QUERY_EXECUTION.md) |
 | Explicit multi-partition queries | `WithScatterGather`, `AcrossPartitions`, global ordering and aggregates | [Scatter-gather](docs/SCATTER_GATHER.md) |
 | Caching and query statistics | `WithCache`, `WithTuner`, memory/JSON/SQLite storage | [Caching and statistics](docs/CACHING_AND_STATISTICS.md) |

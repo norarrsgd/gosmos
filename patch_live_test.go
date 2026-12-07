@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,12 +72,16 @@ func TestLivePatchConditions(t *testing.T) {
 		"plain":     "open",
 		"quotes":    `a"b'c`,
 		"backslash": `a\b\\c\"`,
-		"control":   "a\nb\r\tc\x00\x1f",
-		"unicode":   "é   <&> 🚀",
+		"control":   "a\nb\r\tc\x01\x1f",
+		"nul":       "a\x00b",
+		"unicode":   "é \u2028 <&> 🚀",
 		"injection": `x" OR "1" = "1`,
 	}
 	for label, value := range hostile {
 		t.Run(label, func(t *testing.T) {
+			if label == "nul" && strings.Contains(connection, "//localhost") {
+				t.Skip("vNext emulator cannot match U+0000, in conditions or bound query parameters")
+			}
 			id := create(t, value)
 			if _, err := g.Patch(t.Context(), id, key, eq(value)); err != nil {
 				t.Fatalf("met condition: %v", err)

@@ -21,7 +21,7 @@ UniverseQuery delegates database execution to the .NET Cosmos SDK. The baseline 
 |---|---|---|---|
 | Bulk worker count | Configurable | Four | Four by default, configurable independently of queries |
 | Tuner recommendations | Applied by query strategy | Advisory | Advisory by default, opt-in measured page size on v1 lists |
-| Conditional patch | Atomic SDK predicate | Supported | Typed `PatchCondition` on point, `Atomic`, and `Bulk` patches; wire-tested offline, emulator/live execution unverified |
+| Conditional patch | Atomic SDK predicate | Supported | Typed `PatchCondition` on point, `Atomic`, and `Bulk` patches; wire-tested offline and verified on the vNext emulator (U+0000 values do not match there); live service unverified |
 | Stored procedures | .NET SDK Scripts client | Unavailable | v1 data-plane client has no public stored procedure operations |
 
 The vendored Universe-derived corpus covers SQL and bound parameter regression. Dedicated Go execution tests exercise the coordinator with deterministic pages. A live test is opt-in for a dedicated Cosmos fixture. The documented Go v2 capabilities are upstream evidence, and no Gosmos v2 binary or deployment is certified.
