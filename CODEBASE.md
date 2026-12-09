@@ -154,7 +154,7 @@ Batch results keep service outcomes separate from local response decoding. `Comm
 
 `IfMatch` supports optimistic concurrency; an empty ETag is invalid. Fluent batch and patch builders retain validation failures, so start a new builder after invalid input.
 
-`Error` adds operation/entity context while preserving the underlying error through `Unwrap`. Use `errors.Is` for library sentinels and `errors.As` for SDK `*azcore.ResponseError`. Preserve this chain when changing error handling. A prepared batch item or generated ID is not evidence of a committed write.
+`Error` adds operation/entity context while preserving the underlying error through `Unwrap`. Use `errors.Is` for library sentinels and `errors.As` for SDK `*azcore.ResponseError`. Azure Core 1.24.1 keeps JSON error bodies nested more than 32 levels verbatim to bound formatting work. Preserve the error chain when changing error handling. A prepared batch item or generated ID is not evidence of a committed write.
 
 ## Cache and statistics ownership
 
