@@ -2,6 +2,8 @@ module github.com/norarrsgd/gosmos/tuner/sqlite
 
 go 1.27
 
+toolchain go1.27.5
+
 require (
 	github.com/norarrsgd/gosmos v0.0.0
 	golang.org/x/sys v0.50.0

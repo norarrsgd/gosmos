@@ -17,7 +17,7 @@ The main concepts are:
 - `AtomicBatch`, `BulkBatch`, and `Patch`: transaction and partial-update builders.
 - `tuner.Storage`: execution-sample storage used by advisory recommendation functions.
 
-Requires Go 1.27. The Cosmos SDK is `github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos`. Entity serialization uses `encoding/json`.
+Both modules require Go 1.27 and prefer the Go 1.27.5 toolchain for local development. The CI and fuzz workflows pin Go 1.27.5 explicitly. The Cosmos SDK is `github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos`. Entity serialization uses `encoding/json`.
 
 ## Repository map
 

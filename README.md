@@ -108,7 +108,7 @@ Other limits:
 
 ## Run the examples
 
-Requires **Go 1.27**.
+Requires **Go 1.27** or newer. The checkout prefers **Go 1.27.5**, the version used by CI and fuzzing.
 
 ```sh
 go run ./examples/query
